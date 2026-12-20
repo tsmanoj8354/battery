@@ -1,0 +1,6 @@
+{
+  "name": "BattGuard Edge",
+  "description": "Offline AI-powered aerospace battery assembly verification, model training, SOP workflow control, and SHA-256 hash-chained traceability dashboard.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

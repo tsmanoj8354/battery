@@ -1,0 +1,65 @@
+# BattGuard Edge — Render Blueprint (Static Site Frontend + FastAPI Web Service Backend)
+# Database: External Neon PostgreSQL (do NOT create Render PostgreSQL).
+# Source: GitHub repository. Local GPU worker connects outbound to /api/workers/heartbeat.
+
+services:
+  - type: web
+    name: battguard-edge-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: SECRET_KEY
+        generateValue: true
+      - key: WORKER_API_TOKEN
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false # External Neon PostgreSQL URI with ?sslmode=require
+      - key: FRONTEND_ORIGIN
+        sync: false # Exact public Render Static Site URL, e.g. https://battguard-edge-frontend.onrender.com
+      - key: ALLOWED_ORIGINS
+        sync: false # Optional comma-separated extra HTTPS origins
+      - key: REDIS_URL
+        sync: false # Optional; leave blank when Celery/Redis is not deployed
+      - key: STORAGE_ROOT
+        value: /data/battguard
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAMESITE
+        value: none
+      - key: ADMIN_MFA_REQUIRED
+        value: "false"
+      - key: GUEST_TEMP_RETENTION_MINUTES
+        value: "30"
+      - key: MAX_IMAGE_UPLOAD_MB
+        value: "15"
+
+  - type: web
+    name: battguard-edge-frontend
+    runtime: static
+    buildCommand: npm install --no-audit --no-fund && npm run build
+    staticPublishPath: ./dist
+    autoDeploy: true
+    headers:
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+      - path: /*
+        name: Permissions-Policy
+        value: camera=(self)
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_BASE_URL
+        sync: false # Exact public Render Web Service API URL, e.g. https://battguard-edge-api.onrender.com/api
