@@ -16,8 +16,9 @@ httpx==0.28.1
 numpy==1.26.4
 opencv-python-headless==4.10.0.84
 reportlab==4.2.5
+Pillow>=10.4.0
 ultralytics==8.3.55
-torch==2.5.1
+torch>=2.5.1,<2.6
 onnx==1.17.0
 onnxruntime==1.20.1
 pytest==8.3.4

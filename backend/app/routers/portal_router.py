@@ -1065,6 +1065,7 @@ def admin_audit_logs(
 @admin_router.get("/roles")
 def admin_list_roles(_: User = Depends(require_admin), db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     ensure_default_roles(db)
+    db.commit()
     roles = db.execute(select(Role).order_by(Role.name.asc())).scalars().all()
     perms = db.execute(select(Permission)).scalars().all()
     return [

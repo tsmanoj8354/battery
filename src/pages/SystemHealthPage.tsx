@@ -15,10 +15,11 @@ interface HealthRow {
 }
 
 export const SystemHealthPage: React.FC = () => {
-  const { health, readiness, systemStatus, backendOnline, backendError, cameraStatus, refetchHealth } = useStation();
+  const { health, dbHealth, readiness, systemStatus, backendOnline, backendError, cameraStatus, refetchHealth } = useStation();
   const { isAdmin } = useAuth();
 
-  const dbConnected = systemStatus?.database_connected ?? readiness?.database === 'connected';
+  const dbConnected =
+    dbHealth?.connected ?? systemStatus?.database_connected ?? readiness?.database === 'connected';
   const modelReady = systemStatus?.ai_model_ready ?? Boolean(readiness?.yolo_model_loaded);
   const modelStatus = systemStatus?.ai_model_status ?? readiness?.ai_model_status;
   const modelLabel =
@@ -27,15 +28,15 @@ export const SystemHealthPage: React.FC = () => {
     (modelReady ? 'AI MODEL READY' : backendOnline ? 'MODEL NOT CONFIGURED' : 'AI MODEL UNAVAILABLE');
   const workerOnline = systemStatus?.ai_worker_online ?? false;
   const guestStorageReady = systemStatus?.guest_storage_ready ?? false;
-  const migStatus = systemStatus?.migration_status ?? readiness?.migration_status ?? 'unknown';
+  const migStatus = dbHealth?.migration_status ?? systemStatus?.migration_status ?? readiness?.migration_status ?? 'unknown';
   const redisState = readiness?.redis ?? systemStatus?.redis_status ?? 'not_configured';
 
-  const coreTables = systemStatus?.core_tables ?? readiness?.core_tables;
-  const missingTables = systemStatus?.missing_tables ?? readiness?.missing_tables ?? [];
+  const coreTables = dbHealth?.core_tables ?? systemStatus?.core_tables ?? readiness?.core_tables;
+  const missingTables = dbHealth?.missing_tables ?? systemStatus?.missing_tables ?? readiness?.missing_tables ?? [];
   const verifiedCoreCount = coreTables ? Object.values(coreTables).filter(Boolean).length : null;
   const totalCoreCount = coreTables ? Object.keys(coreTables).length : 6;
-  const dbCfg = systemStatus?.database_config ?? readiness?.database_config;
-  const dbDetailParts = [`Verified live via SELECT 1 · Migration: ${migStatus}`];
+  const dbCfg = dbHealth?.database_config ?? systemStatus?.database_config ?? readiness?.database_config;
+  const dbDetailParts = [`Verified live via /api/health/db (SELECT 1) · Migration: ${migStatus}`];
   if (verifiedCoreCount !== null) {
     dbDetailParts.push(
       missingTables.length > 0

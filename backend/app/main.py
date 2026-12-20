@@ -87,6 +87,11 @@ from app.services.storage_service import (
 from app.vision.aruco_orientation import ArUcoFixtureCalibrator
 from app.workers.tasks import train_yolo_task
 
+logging.basicConfig(
+    level=getattr(logging, (settings.log_level or "INFO").upper(), logging.INFO),
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
 logger = logging.getLogger("battguard.api")
 
 _cleanup_task: asyncio.Task[None] | None = None

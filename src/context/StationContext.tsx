@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, parseApiError } from '../services/api';
-import type { HealthResponse, ReadinessResponse, SystemStatusResponse } from '../types/battguard';
+import type { DatabaseHealthResponse, HealthResponse, ReadinessResponse, SystemStatusResponse } from '../types/battguard';
 
 interface StationContextValue {
   stationCode: string;
@@ -11,6 +11,7 @@ interface StationContextValue {
   cameraStatus: 'disconnected' | 'connected' | 'error';
   setCameraStatus: (status: 'disconnected' | 'connected' | 'error') => void;
   health: HealthResponse | undefined;
+  dbHealth: DatabaseHealthResponse | undefined;
   readiness: ReadinessResponse | undefined;
   systemStatus: SystemStatusResponse | undefined;
   backendOnline: boolean;
@@ -29,6 +30,13 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
     queryKey: ['system-health'],
     queryFn: api.apiHealth,
     refetchInterval: 15000,
+    retry: false,
+  });
+
+  const dbHealthQuery = useQuery({
+    queryKey: ['system-db-health'],
+    queryFn: api.dbHealth,
+    refetchInterval: 20000,
     retry: false,
   });
 
@@ -61,12 +69,14 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
         cameraStatus,
         setCameraStatus,
         health: healthQuery.data,
+        dbHealth: dbHealthQuery.data,
         readiness: readyQuery.data,
         systemStatus: systemStatusQuery.data,
         backendOnline,
         backendError,
         refetchHealth: () => {
           void healthQuery.refetch();
+          void dbHealthQuery.refetch();
           void readyQuery.refetch();
           void systemStatusQuery.refetch();
         },

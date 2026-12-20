@@ -563,6 +563,11 @@ def me(user: User = Depends(get_current_user)) -> dict[str, Any]:
 
 @router.post("/mfa/setup")
 def mfa_setup(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict[str, str]:
+    if user.mfa_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="MFA is already enabled on this account.",
+        )
     secret = generate_totp_secret()
     user.mfa_secret = secret
     user.mfa_enabled = False
