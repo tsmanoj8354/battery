@@ -30,6 +30,23 @@ export const SystemHealthPage: React.FC = () => {
   const migStatus = systemStatus?.migration_status ?? readiness?.migration_status ?? 'unknown';
   const redisState = readiness?.redis ?? systemStatus?.redis_status ?? 'not_configured';
 
+  const coreTables = systemStatus?.core_tables ?? readiness?.core_tables;
+  const missingTables = systemStatus?.missing_tables ?? readiness?.missing_tables ?? [];
+  const verifiedCoreCount = coreTables ? Object.values(coreTables).filter(Boolean).length : null;
+  const totalCoreCount = coreTables ? Object.keys(coreTables).length : 6;
+  const dbCfg = systemStatus?.database_config ?? readiness?.database_config;
+  const dbDetailParts = [`Verified live via SELECT 1 · Migration: ${migStatus}`];
+  if (verifiedCoreCount !== null) {
+    dbDetailParts.push(
+      missingTables.length > 0
+        ? `Core tables: ${verifiedCoreCount}/${totalCoreCount} (missing: ${missingTables.join(', ')})`
+        : `Core tables: ${verifiedCoreCount}/${totalCoreCount} verified`
+    );
+  }
+  if (dbCfg?.ssl_enforced) {
+    dbDetailParts.push('SSL enforced');
+  }
+
   const rows: HealthRow[] = [
     {
       key: 'frontend',
@@ -53,10 +70,16 @@ export const SystemHealthPage: React.FC = () => {
       key: 'database',
       label: 'Neon PostgreSQL Database',
       icon: Database,
-      tone: dbConnected ? 'green' : 'red',
-      value: backendOnline ? (dbConnected ? 'DATABASE CONNECTED' : 'DATABASE DISCONNECTED') : 'DATABASE DISCONNECTED',
+      tone: dbConnected && missingTables.length === 0 ? 'green' : dbConnected ? 'amber' : 'red',
+      value: backendOnline
+        ? dbConnected
+          ? missingTables.length > 0
+            ? 'SCHEMA INCOMPLETE'
+            : 'DATABASE CONNECTED'
+          : 'DATABASE DISCONNECTED'
+        : 'DATABASE DISCONNECTED',
       detail: backendOnline
-        ? `Verified live via SELECT 1 on /api/system/status · Migration state: ${migStatus}.`
+        ? `${dbDetailParts.join(' · ')}.`
         : 'Cannot verify database connectivity while FastAPI backend is offline.',
     },
     {

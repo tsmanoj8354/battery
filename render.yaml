@@ -20,7 +20,7 @@ services:
       - key: WORKER_API_TOKEN
         generateValue: true
       - key: DATABASE_URL
-        sync: false # External Neon PostgreSQL URI with ?sslmode=require
+        sync: false # External Neon PostgreSQL URI with ?sslmode=require (existing noen_db secret name is also supported — set only one)
       - key: FRONTEND_ORIGIN
         sync: false # Exact public Render Static Site URL, e.g. https://battguard-edge-frontend.onrender.com
       - key: ALLOWED_ORIGINS

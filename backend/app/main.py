@@ -179,13 +179,43 @@ async def lifespan(_: FastAPI):
         if not settings.cors_origins:
             logger.warning("FRONTEND_ORIGIN / ALLOWED_ORIGINS is empty in production — browser CORS requests will be blocked.")
         if not db_cfg["configured"] or db_cfg["points_to_localhost"]:
-            logger.warning("DATABASE_URL is missing or points to localhost in production.")
+            logger.warning("Database secret 'DATABASE_URL' (or 'noen_db') is missing or points to localhost in production.")
+
+    # Safe startup database check (runs real SELECT 1 + core table verification; never logs credentials)
+    startup_db_session: Session | None = None
+    try:
+        if SessionLocal is not None:
+            startup_db_session = SessionLocal()
+        startup_db = _inspect_database_health(startup_db_session)
+    finally:
+        if startup_db_session is not None:
+            startup_db_session.close()
+    core_verified = sum(1 for ok in startup_db["core_tables"].values() if ok)
+    core_total = len(startup_db["core_tables"])
+    logger.info(
+        "Database startup check: status=%s source=%s neon=%s ssl_enforced=%s migration=%s core_tables=%d/%d",
+        startup_db["status"],
+        db_cfg["source_env"],
+        db_cfg["is_neon"],
+        db_cfg["ssl_enforced"],
+        startup_db["migration_status"],
+        core_verified,
+        core_total,
+    )
+    if startup_db["connected"] and startup_db["missing_tables"]:
+        logger.warning(
+            "Database connected, but missing required core table(s): %s (run 'alembic upgrade head').",
+            ", ".join(startup_db["missing_tables"]),
+        )
+    elif not startup_db["connected"] and startup_db["error"]:
+        logger.warning("Database startup check failed: %s", startup_db["error"])
+
     _try_load_initial_model()
     logger.info(
-        "BattGuard Edge API started (env=%s, cors_origins=%d, db_configured=%s, model_loaded=%s, redis_configured=%s)",
+        "BattGuard Edge API started (env=%s, cors_origins=%d, db_status=%s, model_loaded=%s, redis_configured=%s)",
         settings.environment,
         len(settings.cors_origins),
-        db_cfg["configured"],
+        startup_db["status"],
         inference_engine.is_loaded,
         settings.is_redis_configured,
     )
@@ -225,6 +255,7 @@ app.add_middleware(
 
 calibrator = ArUcoFixtureCalibrator(settings.aruco_dict)
 _rate_buckets: dict[str, deque[float]] = defaultdict(deque)
+_public_scan_rate_buckets: dict[str, deque[float]] = defaultdict(deque)
 _active_inspection_sessions: dict[str, dict[str, Any]] = {}
 _main_event_loop: asyncio.AbstractEventLoop | None = None
 
@@ -303,6 +334,22 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
             return Response(content='{"detail":"Rate limit exceeded"}', status_code=429, media_type="application/json")
         bucket.append(now)
 
+        if request.url.path == "/api/public/scan" and request.method == "POST":
+            if len(_public_scan_rate_buckets) > 2000:
+                stale_pub = [k for k, b in _public_scan_rate_buckets.items() if not b or now - b[-1] > 60.0]
+                for k in stale_pub:
+                    _public_scan_rate_buckets.pop(k, None)
+            pub_bucket = _public_scan_rate_buckets[client_ip]
+            while pub_bucket and now - pub_bucket[0] > 60.0:
+                pub_bucket.popleft()
+            if len(pub_bucket) >= settings.public_scan_rate_limit_per_minute:
+                return Response(
+                    content='{"detail":"Public scan rate limit exceeded. Please wait a moment and try again."}',
+                    status_code=429,
+                    media_type="application/json",
+                )
+            pub_bucket.append(now)
+
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
@@ -312,10 +359,32 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
 
 # ----------------------- Health & Readiness -----------------------
 
-def _check_database_and_migrations(db: Session | None) -> tuple[bool, str, str | None]:
-    """Runs an actual SELECT 1 query and checks Alembic migration state without exposing credentials."""
+# Core tables required for auth, roles, inspections, inspection images (uploaded_photos), reports, and audit logs.
+REQUIRED_CORE_TABLES: tuple[str, ...] = (
+    "users",
+    "roles",
+    "inspections",
+    "uploaded_photos",
+    "reports",
+    "audit_logs",
+)
+
+
+def _inspect_database_health(db: Session | None) -> dict[str, Any]:
+    """Runs SELECT 1 and checks required core tables + Alembic state without exposing credentials."""
+    db_cfg = settings.database_config_status()
+    empty_tables = {name: False for name in REQUIRED_CORE_TABLES}
     if db is None:
-        return False, "unavailable", engine_init_error or "DATABASE_URL is not configured."
+        return {
+            "connected": False,
+            "status": "disconnected",
+            "migration_status": "unavailable",
+            "core_tables": empty_tables,
+            "missing_tables": list(REQUIRED_CORE_TABLES),
+            "total_tables": 0,
+            "error": engine_init_error or "Database secret 'noen_db' (or DATABASE_URL) is not configured.",
+            "database_config": db_cfg,
+        }
     try:
         db.execute(text("SELECT 1"))
     except Exception as exc:
@@ -323,13 +392,26 @@ def _check_database_and_migrations(db: Session | None) -> tuple[bool, str, str |
             db.rollback()
         except Exception:
             pass
-        return False, "unavailable", f"PostgreSQL unavailable: {exc.__class__.__name__}"
+        return {
+            "connected": False,
+            "status": "disconnected",
+            "migration_status": "unavailable",
+            "core_tables": empty_tables,
+            "missing_tables": list(REQUIRED_CORE_TABLES),
+            "total_tables": 0,
+            "error": f"PostgreSQL unavailable: {exc.__class__.__name__}",
+            "database_config": db_cfg,
+        }
 
     mig_status = "unknown"
+    core_tables = dict(empty_tables)
+    total_tables = 0
     try:
         conn = db.connection()
         inspector = sa_inspect(conn)
         tables = set(inspector.get_table_names())
+        total_tables = len(tables)
+        core_tables = {name: (name in tables) for name in REQUIRED_CORE_TABLES}
         if "alembic_version" not in tables:
             # SQLite unit tests call Base.metadata.create_all directly without alembic_version
             mig_status = "schema_present_unversioned" if "users" in tables else "uninitialized"
@@ -356,7 +438,33 @@ def _check_database_and_migrations(db: Session | None) -> tuple[bool, str, str |
                 mig_status = "uninitialized"
     except Exception:
         mig_status = "unknown"
-    return True, mig_status, None
+
+    missing_tables = [name for name, present in core_tables.items() if not present]
+    return {
+        "connected": True,
+        "status": "connected",
+        "migration_status": mig_status,
+        "core_tables": core_tables,
+        "missing_tables": missing_tables,
+        "total_tables": total_tables,
+        "error": None,
+        "database_config": db_cfg,
+    }
+
+
+def _check_database_and_migrations(db: Session | None) -> tuple[bool, str, str | None]:
+    """Compatibility wrapper returning (db_ok, migration_status, error)."""
+    info = _inspect_database_health(db)
+    return bool(info["connected"]), str(info["migration_status"]), info["error"]
+
+
+@app.get("/health/db")
+@app.get("/api/health/db")
+def health_db(db: Session | None = Depends(get_db_optional)) -> JSONResponse:
+    """Real Neon PostgreSQL SELECT 1 and core table verification check (zero credentials exposed)."""
+    info = _inspect_database_health(db)
+    healthy = bool(info["connected"]) and len(info["missing_tables"]) == 0
+    return JSONResponse(status_code=200 if healthy else 503, content=info)
 
 
 @app.get("/health")
@@ -375,7 +483,11 @@ def health() -> dict[str, Any]:
 @app.get("/api/ready")
 async def ready(db: Session | None = Depends(get_db_optional)) -> JSONResponse:
     details: list[str] = []
-    db_ok, migration_status, db_err = _check_database_and_migrations(db)
+    db_info = _inspect_database_health(db)
+    db_ok = bool(db_info["connected"])
+    migration_status = str(db_info["migration_status"])
+    db_err = db_info["error"]
+    missing_tables = list(db_info["missing_tables"])
     db_status = "connected" if db_ok else "disconnected"
     if db_err:
         details.append(db_err)
@@ -383,6 +495,8 @@ async def ready(db: Session | None = Depends(get_db_optional)) -> JSONResponse:
         details.append("Database connected, but Alembic migrations have not been applied yet (run alembic upgrade head).")
     elif migration_status == "out_of_date":
         details.append("Database connected, but Alembic migrations are behind head (run alembic upgrade head).")
+    if db_ok and missing_tables:
+        details.append(f"Missing required core database table(s): {', '.join(missing_tables)}.")
 
     if not settings.is_redis_configured:
         redis_status = "not_configured"
@@ -419,12 +533,15 @@ async def ready(db: Session | None = Depends(get_db_optional)) -> JSONResponse:
     except Exception as exc:
         details.append(f"Storage not writable: {exc.__class__.__name__}")
 
-    is_ready = db_ok and storage_writable
+    is_ready = db_ok and storage_writable and len(missing_tables) == 0
     payload = {
         "ready": is_ready,
         "database": db_status,
         "migration_status": migration_status,
-        "database_config": settings.database_config_status(),
+        "core_tables": db_info["core_tables"],
+        "missing_tables": missing_tables,
+        "total_tables": db_info["total_tables"],
+        "database_config": db_info["database_config"],
         "redis": redis_status,
         "celery_worker": "unknown" if redis_status == "connected" else redis_status,
         "yolo_model_loaded": bool(model_info["loaded"]),
@@ -481,11 +598,17 @@ def _compute_workers_status(db: Session | None) -> dict[str, Any]:
 @app.get("/api/system/status")
 async def system_status(db: Session | None = Depends(get_db_optional)) -> dict[str, Any]:
     details: list[str] = []
-    db_ok, migration_status, db_err = _check_database_and_migrations(db)
+    db_info = _inspect_database_health(db)
+    db_ok = bool(db_info["connected"])
+    migration_status = str(db_info["migration_status"])
+    db_err = db_info["error"]
+    missing_tables = list(db_info["missing_tables"])
     if db_err:
         details.append(db_err)
     elif migration_status in ("uninitialized", "out_of_date"):
         details.append(f"Alembic migration status: {migration_status}. Run 'alembic upgrade head' on backend.")
+    if db_ok and missing_tables:
+        details.append(f"Missing required core database table(s): {', '.join(missing_tables)}.")
 
     if settings.is_production and not settings.cors_origins:
         details.append("FRONTEND_ORIGIN is not configured on backend; browser requests from Render Static Site will be blocked by CORS.")
@@ -518,7 +641,10 @@ async def system_status(db: Session | None = Depends(get_db_optional)) -> dict[s
         "guest_storage_label": "GUEST STORAGE READY" if guest_storage_ok else "GUEST STORAGE ERROR",
         "database_connected": db_ok,
         "migration_status": migration_status,
-        "database_config": settings.database_config_status(),
+        "core_tables": db_info["core_tables"],
+        "missing_tables": missing_tables,
+        "total_tables": db_info["total_tables"],
+        "database_config": db_info["database_config"],
         "ai_model_ready": model_ready,
         "active_model_version": model_info["active_model_version"],
         "onnx_runtime_available": bool(model_info["onnx_runtime_available"]),
@@ -1529,10 +1655,13 @@ def list_verification_history(
     status_filter: str | None = Query(default=None, alias="status"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
-    _: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     stmt = select(VerificationRecord)
+    # Enforce strict record privacy: standard users may only view their own inspections
+    if "audit:read" not in get_user_permissions(user):
+        stmt = stmt.where(VerificationRecord.operator_id == user.operator_code)
     if search:
         stmt = stmt.where(VerificationRecord.battery_serial.ilike(f"%{search}%"))
     if status_filter:

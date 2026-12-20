@@ -20,7 +20,7 @@ SessionLocal: sessionmaker[Session] | None = None
 engine_init_error: str | None = None
 
 if not _db_url:
-    engine_init_error = "DATABASE_URL is not configured."
+    engine_init_error = "Database secret 'noen_db' (or DATABASE_URL) is not configured."
 else:
     try:
         if _db_url.startswith("sqlite"):
@@ -28,6 +28,9 @@ else:
             _engine_kwargs: dict[str, object] = {"pool_pre_ping": True, "future": True}
         else:
             _connect_args = {"connect_timeout": 5}
+            _db_status = settings.database_config_status()
+            if _db_status.get("is_neon") and not _db_status.get("ssl_enforced"):
+                _connect_args["sslmode"] = "require"
             _engine_kwargs = {
                 "pool_pre_ping": True,
                 "future": True,

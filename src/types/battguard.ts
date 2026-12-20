@@ -31,16 +31,36 @@ export interface HealthResponse {
 
 export interface DatabaseConfigStatus {
   configured: boolean;
+  source_env?: 'noen_db' | 'DATABASE_URL' | 'unset';
+  secret_presence?: {
+    noen_db: 'PRESENT' | 'MISSING';
+    DATABASE_URL: 'PRESENT' | 'MISSING';
+    effective_config: 'PRESENT' | 'MISSING';
+  };
   scheme: string;
   is_neon: boolean;
   ssl_enforced: boolean;
   points_to_localhost: boolean;
 }
 
+export interface DatabaseHealthResponse {
+  connected: boolean;
+  status: 'connected' | 'disconnected';
+  migration_status: string;
+  core_tables: Record<string, boolean>;
+  missing_tables: string[];
+  total_tables: number;
+  error: string | null;
+  database_config: DatabaseConfigStatus;
+}
+
 export interface ReadinessResponse {
   ready: boolean;
   database: 'connected' | 'disconnected';
   migration_status?: string;
+  core_tables?: Record<string, boolean>;
+  missing_tables?: string[];
+  total_tables?: number;
   database_config?: DatabaseConfigStatus;
   redis: 'connected' | 'disconnected' | 'not_configured';
   celery_worker: 'connected' | 'unknown' | 'disconnected' | 'not_configured';
@@ -67,6 +87,9 @@ export interface SystemStatusResponse {
   guest_storage_label: string;
   database_connected: boolean;
   migration_status?: string;
+  core_tables?: Record<string, boolean>;
+  missing_tables?: string[];
+  total_tables?: number;
   database_config?: DatabaseConfigStatus;
   ai_model_ready: boolean;
   active_model_version: string | null;
@@ -344,6 +367,7 @@ export interface GuestScanResponse {
   guest_session_token: string;
   guest_claim_token: string;
   temp_expires_at: string;
+  retention_minutes?: number;
   battery_serial: string | null;
   model_version: string;
   inference_ms: number;

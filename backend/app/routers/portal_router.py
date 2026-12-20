@@ -315,23 +315,33 @@ async def public_guest_scan(
     temp_key, expires_at = save_guest_temp_photo(raw, ext)
 
     # Anonymized guest session tracking (never stores user account or permanent personal photo)
-    raw_guest_id = guest_session_token or uuid.uuid4().hex
+    raw_guest_id = (guest_session_token or "").strip()[:128] or uuid.uuid4().hex
     guest_hash = hash_token(raw_guest_id)
-    gs = db.execute(select(GuestSession).where(GuestSession.session_token_hash == guest_hash)).scalar_one_or_none()
     now = datetime.now(timezone.utc)
-    if not gs:
-        gs = GuestSession(
-            session_token_hash=guest_hash,
-            scans_count=1,
-            last_scan_at=now,
-            expires_at=expires_at,
-        )
-        db.add(gs)
-    else:
-        gs.scans_count += 1
-        gs.last_scan_at = now
-        gs.expires_at = expires_at
-    db.commit()
+    try:
+        gs = db.execute(select(GuestSession).where(GuestSession.session_token_hash == guest_hash)).scalar_one_or_none()
+        if not gs:
+            gs = GuestSession(
+                session_token_hash=guest_hash,
+                scans_count=1,
+                last_scan_at=now,
+                expires_at=expires_at,
+                temp_files_cleaned=False,
+            )
+            db.add(gs)
+        else:
+            gs.scans_count += 1
+            gs.last_scan_at = now
+            gs.expires_at = expires_at
+            gs.temp_files_cleaned = False
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        delete_guest_temp_photo(temp_key)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Temporary guest session tracking unavailable. Please retry.",
+        ) from exc
 
     scan_summary = {
         "battery_serial": (battery_serial or "").strip()[:80],
@@ -355,6 +365,7 @@ async def public_guest_scan(
         "guest_session_token": raw_guest_id,
         "guest_claim_token": claim_token,
         "temp_expires_at": expires_at.isoformat(),
+        "retention_minutes": settings.guest_temp_retention_minutes,
         "battery_serial": scan_summary["battery_serial"] or None,
         "model_version": scan_summary["model_version"],
         "inference_ms": inference_ms,
@@ -365,6 +376,20 @@ async def public_guest_scan(
         "overall_status": overall_status,
         "detections": enriched,
     }
+
+
+class DiscardGuestScanIn(BaseModel):
+    guest_claim_token: str = Field(min_length=20)
+
+
+@public_router.post("/discard")
+def public_guest_discard(payload: DiscardGuestScanIn) -> dict[str, bool]:
+    """Allows a public guest to immediately delete their own temporary scan image using its signed claim token."""
+    decoded = decode_guest_claim_token(payload.guest_claim_token)
+    storage_key = str(decoded.get("storage_key") or "")
+    if storage_key:
+        delete_guest_temp_photo(storage_key)
+    return {"discarded": True}
 
 
 # ----------------------- User Portal (Strict Ownership) -----------------------

@@ -11,6 +11,7 @@ import type {
   BatteryHealthEntry,
   DashboardAnalytics,
   DashboardSummary,
+  DatabaseHealthResponse,
   DatasetImageRecord,
   DatasetRecord,
   GuestScanResponse,
@@ -162,6 +163,12 @@ export function parseApiError(error: unknown): ApiErrorInfo {
 export const api = {
   // System Health & Readiness (canonical /api/* prefix so VITE_API_BASE_URL always matches)
   health: async () => (await apiClient.get<HealthResponse>('/health')).data,
+  dbHealth: async () => {
+    const res = await apiClient.get<DatabaseHealthResponse>('/health/db', {
+      validateStatus: (status) => status === 200 || status === 503,
+    });
+    return res.data;
+  },
   ready: async () => {
     const res = await apiClient.get<ReadinessResponse>('/ready', {
       validateStatus: (status) => status === 200 || status === 503,
@@ -235,6 +242,8 @@ export const api = {
         timeout: 60000,
       })
     ).data,
+  publicDiscard: async (guest_claim_token: string) =>
+    (await apiClient.post<{ discarded: boolean }>('/public/discard', { guest_claim_token })).data,
 
   // User Portal (strict personal ownership)
   userDashboard: async () => (await apiClient.get<UserDashboardData>('/user/dashboard')).data,

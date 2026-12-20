@@ -56,6 +56,8 @@ export const CommonScanPage: React.FC = () => {
   const streamRef = useRef<MediaStream | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewUrlRef = useRef<string | null>(null);
+  // Ephemeral anonymized guest session token kept strictly in JS memory for the current tab
+  const guestSessionTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
     previewUrlRef.current = previewUrl;
@@ -141,7 +143,7 @@ export const CommonScanPage: React.FC = () => {
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    if (previewUrl && previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
     setSelectedFile(file);
     setPreviewUrl(URL.createObjectURL(file));
     setResult(null);
@@ -162,7 +164,11 @@ export const CommonScanPage: React.FC = () => {
         const res = await api.userScan(fd);
         setResult(res);
       } else {
+        if (guestSessionTokenRef.current) {
+          fd.append('guest_session_token', guestSessionTokenRef.current);
+        }
         const res = await api.publicScan(fd);
+        guestSessionTokenRef.current = res.guest_session_token;
         setResult(res);
         setPendingGuestScan(res);
       }
@@ -247,9 +253,23 @@ export const CommonScanPage: React.FC = () => {
     }
   };
 
-  const handleDiscardGuestScan = () => {
+  const handleDiscardGuestScan = async (claimToken?: string) => {
+    const tokenToDelete = claimToken ?? pendingGuestScan?.guest_claim_token;
     setPendingGuestScan(null);
     setClaimError(null);
+    if (tokenToDelete) {
+      try {
+        await api.publicDiscard(tokenToDelete);
+      } catch {
+        // Auto-retention policy still deletes any remaining expired file server-side
+      }
+    }
+    if (result && !isUserScanResult(result)) {
+      setResult(null);
+      if (previewUrl && previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
+      setPreviewUrl(null);
+      setSelectedFile(null);
+    }
   };
 
   const statusTone = (status: 'PASS' | 'FAIL' | 'HOLD') => {
@@ -351,7 +371,7 @@ export const CommonScanPage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={handleDiscardGuestScan}
+              onClick={() => void handleDiscardGuestScan()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-[#121B2D] border border-[#253554] rounded-md"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -626,15 +646,15 @@ export const CommonScanPage: React.FC = () => {
                     Temporary Guest Result (Not Saved)
                   </div>
                   <p className="text-[11px] text-slate-300 leading-relaxed">
-                    Temporary files auto-expire at {new Date(result.temp_expires_at).toLocaleString()}. Create an account
-                    or sign in if you choose to save this scan and download a PDF report.
+                    Temporary files auto-expire at {new Date(result.temp_expires_at).toLocaleString()}. Registration is
+                    optional — sign in only if you choose to save this scan and download a PDF report.
                   </p>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <Link
                       to="/register"
                       className="px-3 py-1.5 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded"
                     >
-                      Register to Save
+                      Register to Save (Optional)
                     </Link>
                     <Link
                       to="/login"
@@ -642,6 +662,14 @@ export const CommonScanPage: React.FC = () => {
                     >
                       Sign In
                     </Link>
+                    <button
+                      type="button"
+                      onClick={() => void handleDiscardGuestScan(result.guest_claim_token)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs text-red-300 hover:text-red-200 bg-[#121B2D] border border-red-500/35 rounded"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Delete Temp Scan
+                    </button>
                   </div>
                 </div>
               )}

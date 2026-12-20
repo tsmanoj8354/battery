@@ -20,9 +20,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
 from app.core.security import ensure_default_roles, ensure_user_role_link, hash_password
-from app.database.session import Base, get_db
+from app.database.session import Base, get_db, get_db_optional
 from app.main import app
-from app.models.entities import Inspection, Report, UploadedPhoto, User
+from app.models.entities import GuestSession, Inspection, Report, UploadedPhoto, User, VerificationRecord
 from app.routers import auth_router, portal_router
 
 
@@ -75,6 +75,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[tuple[Test
             db.close()
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_db_optional] = override_get_db
     with TestClient(app) as tc:
         yield tc, TestingSession
     app.dependency_overrides.clear()
@@ -137,6 +138,19 @@ def test_1_and_10_guest_scan_is_isolated_from_user_records(env: tuple[TestClient
     assert body["guest_mode"] is True
     assert body["saved_to_account"] is False
     assert isinstance(body["guest_claim_token"], str) and len(body["guest_claim_token"]) > 20
+    assert body["retention_minutes"] == settings.guest_temp_retention_minutes
+    guest_session_token = body["guest_session_token"]
+
+    # Repeat guest scan with same token reuses the single anonymized GuestSession
+    resp2 = client.post(
+        "/api/public/scan",
+        files={"file": ("guest2.jpg", io.BytesIO(jpg), "image/jpeg")},
+        data={"battery_serial": "GUEST-002", "guest_session_token": guest_session_token},
+    )
+    assert resp2.status_code == 200, resp2.text
+    body2 = resp2.json()
+    assert body2["guest_session_token"] == guest_session_token
+    assert body2["saved_to_account"] is False
 
     # Verify zero user accounts, inspections, photos, or reports were created
     with SessionFactory() as db:
@@ -144,6 +158,24 @@ def test_1_and_10_guest_scan_is_isolated_from_user_records(env: tuple[TestClient
         assert db.query(Inspection).count() == 0
         assert db.query(UploadedPhoto).count() == 0
         assert db.query(Report).count() == 0
+        gs = db.query(GuestSession).one()
+        assert gs.scans_count == 2
+        assert gs.temp_files_cleaned is False
+
+    # Explicit discard removes the temporary guest image immediately
+    guest_temp_dir = Path(settings.guest_temp_dir)
+    files_before_discard = [p for p in guest_temp_dir.rglob("*") if p.is_file()]
+    assert len(files_before_discard) == 2
+
+    discard_resp = client.post(
+        "/api/public/discard",
+        json={"guest_claim_token": body2["guest_claim_token"]},
+    )
+    assert discard_resp.status_code == 200, discard_resp.text
+    assert discard_resp.json() == {"discarded": True}
+
+    files_after_discard = [p for p in guest_temp_dir.rglob("*") if p.is_file()]
+    assert len(files_after_discard) == 1
 
 
 def test_2_and_3_registration_persists_user_and_login_succeeds(env: tuple[TestClient, sessionmaker[Session]]) -> None:
@@ -293,18 +325,29 @@ def test_11_system_status_and_secure_worker_heartbeat(
     client, _ = env
     monkeypatch.setattr(settings, "worker_api_token", "test-worker-secret-token")
 
-    # Verify /api/ready and /api/system/status return real live statuses
+    # Verify /api/health/db, /api/ready, and /api/system/status return real live statuses and core table checks
+    db_health = client.get("/api/health/db")
+    assert db_health.status_code == 200
+    db_body = db_health.json()
+    assert db_body["connected"] is True
+    assert db_body["status"] == "connected"
+    assert db_body["missing_tables"] == []
+    assert all(db_body["core_tables"][t] is True for t in ("users", "roles", "inspections", "uploaded_photos", "reports", "audit_logs"))
+
     ready_resp = client.get("/api/ready")
     assert ready_resp.status_code == 200
     assert ready_resp.json()["database"] == "connected"
     assert ready_resp.json()["ai_model_label"] == "MODEL NOT CONFIGURED"
     assert "migration_status" in ready_resp.json()
+    assert ready_resp.json()["missing_tables"] == []
 
     sys_before = client.get("/api/system/status")
     assert sys_before.status_code == 200
     body_before = sys_before.json()
     assert body_before["api_label"] == "API ONLINE"
     assert body_before["database_label"] == "DATABASE CONNECTED"
+    assert body_before["core_tables"]["users"] is True
+    assert body_before["missing_tables"] == []
     assert body_before["ai_model_label"] == "MODEL NOT CONFIGURED"
     assert body_before["guest_storage_label"] == "GUEST STORAGE READY"
     assert body_before["ai_worker_label"] == "AI WORKER OFFLINE"
@@ -360,12 +403,20 @@ def test_12_production_secret_key_and_neon_config(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(ValueError, match="SECRET_KEY"):
         Settings(environment="production", SECRET_KEY="too-short", _env_file=None)
 
-    # Valid SECRET_KEY >= 32 chars succeeds and strips trailing slash from FRONTEND_ORIGIN
+    # Default database_url must be empty (no silent localhost fallback)
+    monkeypatch.delenv("noen_db", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    unset_cfg = Settings(environment="production", SECRET_KEY="c" * 40, _env_file=None)
+    assert unset_cfg.normalized_database_url == ""
+    assert unset_cfg.database_config_status()["configured"] is False
+    assert unset_cfg.database_config_status()["source_env"] == "unset"
+
+    # Valid SECRET_KEY >= 32 chars succeeds, strips trailing slash, and enforces Neon SSL even if weakened
     prod_cfg = Settings(
         environment="production",
         SECRET_KEY="a" * 48,
         frontend_origin="https://battguard-edge-frontend.onrender.com/",
-        database_url="postgresql://user:pass@ep-demo.us-east-2.aws.neon.tech/battguard_edge",
+        database_url="postgresql://user:pass@ep-demo.us-east-2.aws.neon.tech/battguard_edge?sslmode=disable",
         cookie_samesite="none",
         cookie_secure=False,
         _env_file=None,
@@ -375,7 +426,115 @@ def test_12_production_secret_key_and_neon_config(monkeypatch: pytest.MonkeyPatc
     assert prod_cfg.cors_origins == ["https://battguard-edge-frontend.onrender.com"]
     assert prod_cfg.normalized_database_url.startswith("postgresql+psycopg://")
     assert "sslmode=require" in prod_cfg.normalized_database_url
+    status_info = prod_cfg.database_config_status()
+    assert status_info["is_neon"] is True
+    assert status_info["ssl_enforced"] is True
+    assert "pass" not in str(status_info)
+    assert "ep-demo" not in str(status_info)
+
+    # Standard Render DATABASE_URL works when noen_db is unset
+    monkeypatch.setenv("DATABASE_URL", "postgresql://other:other@ep-render.us-east-2.aws.neon.tech/render_db")
+    render_cfg = Settings(environment="production", SECRET_KEY="e" * 40, _env_file=None)
+    assert render_cfg.normalized_database_url.startswith("postgresql+psycopg://other:other@ep-render")
+    assert "sslmode=require" in render_cfg.normalized_database_url
+    render_status = render_cfg.database_config_status()
+    assert render_status["source_env"] == "DATABASE_URL"
+    assert render_status["secret_presence"] == {
+        "noen_db": "MISSING",
+        "DATABASE_URL": "PRESENT",
+        "effective_config": "PRESENT",
+    }
+
+    # Existing noen_db secret takes precedence over DATABASE_URL fallback
+    monkeypatch.setenv("noen_db", "postgres://neon_user:neon_pw@ep-primary.us-east-2.aws.neon.tech/primary_db")
+    noen_cfg = Settings(environment="production", SECRET_KEY="d" * 40, _env_file=None)
+    assert noen_cfg.normalized_database_url.startswith("postgresql+psycopg://neon_user:neon_pw@ep-primary")
+    assert "sslmode=require" in noen_cfg.normalized_database_url
+    assert noen_cfg.database_config_status()["source_env"] == "noen_db"
+    assert noen_cfg.database_config_status()["secret_presence"]["noen_db"] == "PRESENT"
 
     # Backward-compatible JWT_SECRET_KEY alias >= 32 chars also succeeds
     alias_cfg = Settings(environment="production", JWT_SECRET_KEY="b" * 40, _env_file=None)
     assert alias_cfg.jwt_secret_key == "b" * 40
+
+
+def test_13_production_blocks_public_admin_bootstrap(
+    env: tuple[TestClient, sessionmaker[Session]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _ = env
+    monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr(settings, "allow_public_admin_bootstrap", False)
+
+    status = client.get("/api/auth/status")
+    assert status.status_code == 200
+    assert status.json()["public_admin_bootstrap_enabled"] is False
+
+    resp = client.post(
+        "/api/auth/bootstrap",
+        json={
+            "email": "attacker@battguard.local",
+            "full_name": "Unauthorized Admin",
+            "operator_code": "BAD-01",
+            "password": "StrongPassword!12345",
+        },
+    )
+    assert resp.status_code == 403
+
+
+def test_14_legacy_inspections_endpoint_enforces_user_privacy(
+    env: tuple[TestClient, sessionmaker[Session]],
+) -> None:
+    client, SessionFactory = env
+    _seed_admin(SessionFactory)
+    _register_user(client, "alice@aero.local", "Alice")
+    _register_user(client, "bob@aero.local", "Bob")
+
+    token_alice = _login_user(client, "alice@aero.local")
+    token_bob = _login_user(client, "bob@aero.local")
+    me_alice = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token_alice}"}).json()
+    me_bob = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token_bob}"}).json()
+
+    with SessionFactory() as db:
+        db.add(
+            VerificationRecord(
+                battery_serial="PRIV-ALICE-01",
+                operator_id=me_alice["operator_code"],
+                station_code="PORTAL",
+                sop_version="SOP-BG-2.1",
+                step_number=1,
+                model_version="pytest-yolo-v1",
+                overall_status="PASS",
+                detections_count=1,
+            )
+        )
+        db.add(
+            VerificationRecord(
+                battery_serial="PRIV-BOB-01",
+                operator_id=me_bob["operator_code"],
+                station_code="PORTAL",
+                sop_version="SOP-BG-2.1",
+                step_number=1,
+                model_version="pytest-yolo-v1",
+                overall_status="FAIL",
+                detections_count=0,
+            )
+        )
+        db.commit()
+
+    alice_list = client.get("/api/inspections", headers={"Authorization": f"Bearer {token_alice}"})
+    assert alice_list.status_code == 200
+    assert [r["battery_serial"] for r in alice_list.json()["items"]] == ["PRIV-ALICE-01"]
+
+    bob_list = client.get("/api/inspections", headers={"Authorization": f"Bearer {token_bob}"})
+    assert bob_list.status_code == 200
+    assert [r["battery_serial"] for r in bob_list.json()["items"]] == ["PRIV-BOB-01"]
+
+    admin_token = client.post(
+        "/api/auth/admin-login",
+        json={"email": "root@battguard.local", "password": "AdminPass!12345"},
+    ).json()["access_token"]
+    admin_list = client.get("/api/inspections", headers={"Authorization": f"Bearer {admin_token}"})
+    assert admin_list.status_code == 200
+    assert sorted(r["battery_serial"] for r in admin_list.json()["items"]) == ["PRIV-ALICE-01", "PRIV-BOB-01"]
+

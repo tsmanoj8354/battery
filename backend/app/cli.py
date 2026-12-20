@@ -1,6 +1,7 @@
-"""Secure backend CLI for provisioning the first Administrator account and verifying Neon PostgreSQL connectivity.
+"""Secure backend CLI for secret diagnostics, Neon PostgreSQL verification, and provisioning the first Administrator.
 
 Usage:
+    python -m app.cli check-secret
     python -m app.cli verify-db
     python -m app.cli create-admin --email admin@example.com --name "Lead Admin" --operator-code ADM-001
     # Or supply INITIAL_ADMIN_PASSWORD via environment variable for non-interactive deploys.
@@ -13,22 +14,44 @@ import getpass
 import os
 import sys
 
-from sqlalchemy import inspect, select, text
+CORE_TABLES = ("users", "roles", "inspections", "uploaded_photos", "reports", "audit_logs")
 
-from app.core.security import ensure_default_roles, ensure_user_role_link, hash_password, validate_password_strength
-from app.database.session import SessionLocal, engine, engine_init_error
-from app.models.entities import User
+
+def cmd_check_secret(_: argparse.Namespace) -> int:
+    """Safely reports only PRESENT or MISSING for database secrets — never prints values or lengths."""
+    noen_present = bool(os.environ.get("noen_db", "").strip())
+    db_url_present = bool(os.environ.get("DATABASE_URL", "").strip())
+    print(f"noen_db: {'PRESENT' if noen_present else 'MISSING'}")
+    print(f"DATABASE_URL: {'PRESENT' if db_url_present else 'MISSING'}")
+    source = "noen_db" if noen_present else ("DATABASE_URL" if db_url_present else "NONE")
+    print(f"effective_source: {source}")
+    return 0 if (noen_present or db_url_present) else 1
 
 
 def cmd_verify_db(_: argparse.Namespace) -> int:
+    from sqlalchemy import inspect, text
+
+    from app.core.config import settings
+    from app.database.session import engine, engine_init_error
+
     if engine is None:
-        print(f"DATABASE DISCONNECTED — {engine_init_error or 'DATABASE_URL not configured.'}", file=sys.stderr)
+        msg = engine_init_error or "Database secret 'noen_db' (or DATABASE_URL) not configured."
+        print(f"DATABASE DISCONNECTED — {msg}", file=sys.stderr)
         return 1
+    db_status = settings.database_config_status()
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
-            tables = sorted(inspect(conn).get_table_names())
-        print(f"DATABASE CONNECTED — {len(tables)} table(s) found.")
+            tables = set(inspect(conn).get_table_names())
+        missing = [t for t in CORE_TABLES if t not in tables]
+        print(
+            f"DATABASE CONNECTED — {len(tables)} table(s) found "
+            f"(source={db_status['source_env']}, neon={db_status['is_neon']}, ssl_enforced={db_status['ssl_enforced']})."
+        )
+        print(f"Core tables verified: {len(CORE_TABLES) - len(missing)}/{len(CORE_TABLES)}")
+        if missing:
+            print(f"Missing core table(s): {', '.join(missing)} — run 'alembic upgrade head'.", file=sys.stderr)
+            return 1
         return 0
     except Exception as exc:
         print(f"DATABASE DISCONNECTED — {exc.__class__.__name__}", file=sys.stderr)
@@ -36,8 +59,15 @@ def cmd_verify_db(_: argparse.Namespace) -> int:
 
 
 def cmd_create_admin(args: argparse.Namespace) -> int:
+    from sqlalchemy import select
+
+    from app.core.security import ensure_default_roles, ensure_user_role_link, hash_password, validate_password_strength
+    from app.database.session import SessionLocal, engine_init_error
+    from app.models.entities import User
+
     if SessionLocal is None:
-        print(f"DATABASE DISCONNECTED — {engine_init_error or 'DATABASE_URL not configured.'}", file=sys.stderr)
+        msg = engine_init_error or "Database secret 'noen_db' (or DATABASE_URL) not configured."
+        print(f"DATABASE DISCONNECTED — {msg}", file=sys.stderr)
         return 1
     password = os.environ.get("INITIAL_ADMIN_PASSWORD") or getpass.getpass("Enter Administrator password: ")
     errors = validate_password_strength(password)
@@ -76,6 +106,9 @@ def cmd_create_admin(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="BattGuard Edge Administration CLI")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    check_secret = sub.add_parser("check-secret", help="Safely report PRESENT or MISSING for database secrets")
+    check_secret.set_defaults(func=cmd_check_secret)
 
     verify_db = sub.add_parser("verify-db", help="Test live Neon PostgreSQL connection and list table count")
     verify_db.set_defaults(func=cmd_verify_db)

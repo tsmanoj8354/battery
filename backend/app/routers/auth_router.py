@@ -184,6 +184,7 @@ def auth_status(db: Session = Depends(get_db)) -> dict[str, Any]:
         "admin_configured": admin_count > 0,
         "self_registration_enabled": settings.enable_self_registration,
         "admin_mfa_required": settings.admin_mfa_required,
+        "public_admin_bootstrap_enabled": bool(settings.allow_public_admin_bootstrap or not settings.is_production),
     }
 
 
@@ -195,6 +196,11 @@ def bootstrap_admin(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     _enforce_auth_rate_limit(request)
+    if settings.is_production and not settings.allow_public_admin_bootstrap:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Public administrator registration is disabled in production. Use 'python -m app.cli create-admin' on the server.",
+        )
     if db.execute(select(func.count(User.id))).scalar_one() > 0:
         raise HTTPException(status_code=403, detail="Initial administrator already configured.")
     pw_errors = validate_password_strength(payload.password)
@@ -219,7 +225,7 @@ def bootstrap_admin(
         db,
         user,
         remember_me=False,
-        ip_address=request.client.host if request.client else None,
+        ip_address=_client_ip(request),
         user_agent=request.headers.get("user-agent"),
     )
     append_audit_record(
@@ -325,7 +331,7 @@ def login(
         db,
         user,
         remember_me=payload.remember_me,
-        ip_address=request.client.host if request.client else None,
+        ip_address=_client_ip(request),
         user_agent=request.headers.get("user-agent"),
     )
     db.commit()

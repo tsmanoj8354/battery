@@ -24,24 +24,30 @@ def _normalize_neon_database_url(url: str) -> str:
     elif trimmed.startswith("postgresql://") and not trimmed.startswith("postgresql+"):
         trimmed = "postgresql+psycopg://" + trimmed[len("postgresql://") :]
 
-    # Enforce sslmode=require for Neon cloud PostgreSQL endpoints if omitted
+    # Enforce sslmode=require for Neon cloud PostgreSQL endpoints if omitted or weakened
     if "neon.tech" in trimmed.lower():
         parts = urlsplit(trimmed)
         params = dict(parse_qsl(parts.query, keep_blank_values=True))
-        if "sslmode" not in params:
+        if params.get("sslmode", "").lower() not in ("require", "verify-ca", "verify-full"):
             params["sslmode"] = "require"
             trimmed = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(params), parts.fragment))
     return trimmed
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        populate_by_name=True,
+    )
 
     environment: str = "development"
     log_level: str = "INFO"
     allowed_origins: str = "http://localhost:3000,http://localhost:5173"
     frontend_origin: str = ""
     enable_self_registration: bool = True
+    allow_public_admin_bootstrap: bool = False
 
     # Canonical secret variable: SECRET_KEY (Render generateValue: true); backward-compatible alias: JWT_SECRET_KEY
     jwt_secret_key: str = Field(
@@ -54,6 +60,7 @@ class Settings(BaseSettings):
     remember_me_expire_days: int = 30
     password_reset_expire_minutes: int = 30
     rate_limit_per_minute: int = 120
+    public_scan_rate_limit_per_minute: int = 30
     auth_rate_limit_per_minute: int = 20
 
     # Cookie & CSRF security settings (production cross-origin Render static site -> Render API uses true/none)
@@ -75,8 +82,12 @@ class Settings(BaseSettings):
     worker_api_token: str = ""
     worker_offline_after_seconds: int = 120
 
-    # Neon PostgreSQL connection string (strictly backend-only, never exposed to frontend)
-    database_url: str = "postgresql+psycopg://battguard:battguard@localhost:5432/battguard_edge"
+    # Existing Neon PostgreSQL connection string secret (strictly backend-only, never exposed to frontend).
+    # Reads `noen_db` first, with backward-compatible fallback to `DATABASE_URL`.
+    database_url: str = Field(
+        default="",
+        validation_alias=AliasChoices("noen_db", "DATABASE_URL"),
+    )
     # Optional Redis broker URL (empty by default so Render deploys without Redis don't probe localhost:6379)
     redis_url: str = ""
 
@@ -138,11 +149,21 @@ class Settings(BaseSettings):
         return _normalize_neon_database_url(raw)
 
     def database_config_status(self) -> dict[str, object]:
-        """Non-secret summary of DATABASE_URL configuration (never returns credentials or full URL)."""
+        """Non-secret summary of Neon DB configuration (never returns credentials, host, length, or full URL)."""
+        noen_present = bool(os.environ.get("noen_db", "").strip())
+        db_url_present = bool(os.environ.get("DATABASE_URL", "").strip())
+        source_env = "noen_db" if noen_present else ("DATABASE_URL" if db_url_present else "unset")
         norm = self.normalized_database_url
+        secret_presence = {
+            "noen_db": "PRESENT" if noen_present else "MISSING",
+            "DATABASE_URL": "PRESENT" if db_url_present else "MISSING",
+            "effective_config": "PRESENT" if bool(norm) else "MISSING",
+        }
         if not norm:
             return {
                 "configured": False,
+                "source_env": source_env,
+                "secret_presence": secret_presence,
                 "scheme": "",
                 "is_neon": False,
                 "ssl_enforced": False,
@@ -154,6 +175,8 @@ class Settings(BaseSettings):
             params = dict(parse_qsl(parts.query, keep_blank_values=True))
             return {
                 "configured": True,
+                "source_env": source_env,
+                "secret_presence": secret_presence,
                 "scheme": parts.scheme,
                 "is_neon": "neon.tech" in host,
                 "ssl_enforced": params.get("sslmode", "").lower() in ("require", "verify-ca", "verify-full"),
@@ -162,6 +185,8 @@ class Settings(BaseSettings):
         except Exception:
             return {
                 "configured": False,
+                "source_env": source_env,
+                "secret_presence": secret_presence,
                 "scheme": "invalid",
                 "is_neon": False,
                 "ssl_enforced": False,
