@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Save } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { api, parseApiError } from '../services/api';
 
 export const UserProfilePage: React.FC = () => {
   const { user, refreshUserProfile } = useAuth();
+  const { pushToast } = useToast();
   const [fullName, setFullName] = useState(user?.full_name ?? '');
   const [organization, setOrganization] = useState(user?.organization ?? '');
   const [employeeId, setEmployeeId] = useState(user?.employee_id ?? '');
@@ -33,8 +35,11 @@ export const UserProfilePage: React.FC = () => {
       });
       await refreshUserProfile();
       setSaved(true);
+      pushToast({ title: 'Profile settings saved', tone: 'success' });
     } catch (err) {
-      setError(parseApiError(err).message);
+      const msg = parseApiError(err).message;
+      setError(msg);
+      pushToast({ title: 'Failed to update profile', tone: 'error', description: msg });
     } finally {
       setSaving(false);
     }

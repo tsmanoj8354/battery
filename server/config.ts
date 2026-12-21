@@ -184,8 +184,16 @@ export function getCorsOrigins(): string[] {
     if (!raw) continue;
     for (const part of raw.split(',')) {
       const clean = part.trim().replace(/\/+$/, '');
-      if (clean && clean !== '*' && !origins.includes(clean)) {
-        origins.push(clean);
+      if (!clean || clean === '*') continue;
+      let normalized = clean.toLowerCase();
+      try {
+        normalized = new URL(clean).origin.toLowerCase();
+      } catch {
+        // Skip malformed non-URL origin values
+        continue;
+      }
+      if (normalized && normalized !== 'null' && !origins.includes(normalized)) {
+        origins.push(normalized);
       }
     }
   }

@@ -48,14 +48,16 @@ export const CommonScanPage: React.FC = () => {
   };
 
   return (
-    <div className={user ? 'space-y-6' : 'max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6'}>
-      <div>
-        <h1 className="text-xl font-semibold text-slate-100">Battery Inspection</h1>
-        <p className="text-xs text-slate-400 mt-1">
-          {user
-            ? 'Upload or capture a battery photograph, click Analyze Battery for Groq Vision inspection, and save reports to your account.'
-            : 'Upload or capture a battery photograph, click Analyze Battery for Groq Vision inspection, and export a PDF report.'}
-        </p>
+    <div className={user ? 'space-y-6' : 'max-w-[1440px] mx-auto px-4 sm:px-6 py-8 space-y-6'}>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold text-slate-100">Upload &amp; Scan</h1>
+          <p className="text-xs text-slate-400 mt-1">
+            {user
+              ? 'Manual image inspection with zoomable bounding-box overlays, annotated PNG export, and Neon PostgreSQL archival.'
+              : 'Upload a battery photograph for Groq Vision AI component detection, visual overlays, and PDF report export.'}
+          </p>
+        </div>
       </div>
 
       {user && pendingGuestScan && (

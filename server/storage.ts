@@ -52,6 +52,95 @@ export function validateImageUpload(raw: Buffer, contentType?: string, filename?
   return { contentType: ct, ext: ALLOWED_IMAGE_TYPES[ct] };
 }
 
+/**
+ * Reads pixel dimensions from validated PNG, JPEG, or WebP headers without external native deps.
+ * Returns null if the header is truncated or unreadable.
+ */
+export function readImageDimensions(
+  raw: Buffer,
+  contentType: string
+): { width: number; height: number } | null {
+  try {
+    if (contentType === 'image/png') {
+      // Standard PNG IHDR chunk starts at byte 16 (width uint32be, height uint32be)
+      if (raw.length < 24 || raw.subarray(12, 16).toString('ascii') !== 'IHDR') return null;
+      const width = raw.readUInt32BE(16);
+      const height = raw.readUInt32BE(20);
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+
+    if (contentType === 'image/jpeg') {
+      let offset = 2; // skip SOI (FF D8)
+      while (offset + 4 <= raw.length) {
+        if (raw[offset] !== 0xff) {
+          offset += 1;
+          continue;
+        }
+        // Skip fill bytes (FF FF ...)
+        while (offset < raw.length && raw[offset] === 0xff) offset += 1;
+        if (offset >= raw.length) break;
+        const marker = raw[offset];
+        offset += 1;
+        // Standalone markers without length
+        if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+          continue;
+        }
+        if (offset + 2 > raw.length) break;
+        const segLen = raw.readUInt16BE(offset);
+        if (segLen < 2 || offset + segLen > raw.length) break;
+        // SOF markers containing image dimensions (exclude DHT 0xC4, JPG 0xC8, DAC 0xCC)
+        if (
+          marker >= 0xc0 &&
+          marker <= 0xcf &&
+          marker !== 0xc4 &&
+          marker !== 0xc8 &&
+          marker !== 0xcc
+        ) {
+          if (offset + 7 > raw.length) return null;
+          const height = raw.readUInt16BE(offset + 3);
+          const width = raw.readUInt16BE(offset + 5);
+          return width > 0 && height > 0 ? { width, height } : null;
+        }
+        offset += segLen;
+      }
+      return null;
+    }
+
+    if (contentType === 'image/webp') {
+      if (raw.length < 30) return null;
+      const chunk = raw.subarray(12, 16).toString('ascii');
+      if (chunk === 'VP8X') {
+        const width = 1 + raw.readUIntLE(24, 3);
+        const height = 1 + raw.readUIntLE(27, 3);
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      if (chunk === 'VP8 ') {
+        if (raw.length < 30) return null;
+        // Verify VP8 frame start code 9D 01 2A at offset 23
+        if (raw[23] !== 0x9d || raw[24] !== 0x01 || raw[25] !== 0x2a) return null;
+        const width = raw.readUInt16LE(26) & 0x3fff;
+        const height = raw.readUInt16LE(28) & 0x3fff;
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      if (chunk === 'VP8L') {
+        if (raw.length < 25 || raw[20] !== 0x2f) return null;
+        const b0 = raw[21];
+        const b1 = raw[22];
+        const b2 = raw[23];
+        const b3 = raw[24];
+        const width = 1 + (((b1 & 0x3f) << 8) | b0);
+        const height = 1 + (((b3 & 0x0f) << 10) | (b2 << 2) | ((b1 & 0xc0) >> 6));
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      return null;
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function confinePath(baseDir: string, storageKey: string): string {
   if (!storageKey || storageKey.includes('..') || storageKey.startsWith('/') || storageKey.includes('\\')) {
     throw new Error('Invalid storage key.');

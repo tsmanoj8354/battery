@@ -56,6 +56,14 @@ function normalizeApiBaseUrl(raw?: string): string {
   while (/\/api\/api$/i.test(clean)) {
     clean = clean.replace(/\/api$/i, '');
   }
+  // Never leave a localhost/127.0.0.1 API URL active when running on a deployed public host
+  if (typeof window !== 'undefined') {
+    const pageHost = window.location.hostname.toLowerCase();
+    const isPageLocal = pageHost === 'localhost' || pageHost === '127.0.0.1' || pageHost === '::1';
+    if (!isPageLocal && /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[?::1\]?)(:\d+)?(\/|$)/i.test(clean)) {
+      return '/api';
+    }
+  }
   return /\/api$/i.test(clean) ? clean : `${clean}/api`;
 }
 

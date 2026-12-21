@@ -290,8 +290,9 @@ export function verifyCsrfHeaderIfCookieAuth(req: Request, res: Response): boole
   if (origin) {
     try {
       const originUrl = new URL(origin);
-      if (expectedHost && originUrl.host === expectedHost) return true;
-      if (getCorsOrigins().includes(origin.replace(/\/+$/, ''))) return true;
+      const normHost = expectedHost.toLowerCase();
+      if (normHost && originUrl.host.toLowerCase() === normHost) return true;
+      if (getCorsOrigins().includes(originUrl.origin.toLowerCase())) return true;
     } catch {
       // fall through to reject
     }

@@ -21,6 +21,10 @@ export interface RemoteDetectionItem {
   class_name: string;
   confidence: number;
   bbox_xyxy: [number, number, number, number];
+  is_localized?: boolean;
+  location?: string | null;
+  explanation?: string | null;
+  severity?: 'LOW' | 'MEDIUM' | 'HIGH' | 'UNKNOWN';
   orientation_deg?: number;
   expected_angle_deg?: number;
   angle_error_deg?: number;
@@ -35,6 +39,11 @@ export interface RemoteInferenceData {
   overall_status: 'PASS' | 'FAIL' | 'HOLD';
   polarity_status: string;
   orientation_summary: string;
+  image_quality?: 'GOOD' | 'POOR';
+  recommendations?: string[];
+  detected_components?: string[];
+  human_review_required?: boolean;
+  human_review_reason?: string;
   detections: RemoteDetectionItem[];
 }
 
@@ -137,12 +146,16 @@ export async function forwardImageToInferenceService(params: {
   filename: string;
   mimetype: string;
   batterySerial?: string;
+  stationCode?: string;
+  sopStepNumber?: number;
 }): Promise<ForwardInferenceResult> {
   const analysisId = `GVA-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const outcome = await analyzeBatteryWithGroq({
     imageBuffer: params.fileBuffer,
     contentType: params.mimetype,
     batterySerial: params.batterySerial || null,
+    stationCode: params.stationCode || null,
+    sopStepNumber: params.sopStepNumber ?? null,
     analysisId,
   });
 
@@ -164,20 +177,27 @@ export async function forwardImageToInferenceService(params: {
         ? 'FAIL'
         : 'HOLD';
 
-  const detections: RemoteDetectionItem[] = a.detected_defects.map((defect, idx) => ({
-    class_id: idx,
-    class_name: defect.name,
-    confidence: typeof a.confidence === 'number' ? Math.max(0, Math.min(1, a.confidence)) : 0,
-    bbox_xyxy: [0, 0, 1, 1],
-    verification_status:
-      defect.severity === 'HIGH'
-        ? 'DEFECT_HIGH'
-        : defect.severity === 'MEDIUM'
-          ? 'DEFECT_MEDIUM'
-          : defect.severity === 'LOW'
-            ? 'LOW_CONFIDENCE'
-            : 'NEEDS_REVIEW',
-  }));
+  const detections: RemoteDetectionItem[] = a.detected_defects.map((defect, idx) => {
+    const localized = Array.isArray(defect.bbox_xyxy) && defect.bbox_xyxy.length === 4;
+    return {
+      class_id: idx,
+      class_name: defect.name,
+      confidence: typeof a.confidence === 'number' ? Math.max(0, Math.min(1, a.confidence)) : 0,
+      bbox_xyxy: localized ? defect.bbox_xyxy! : [0, 0, 1, 1],
+      is_localized: localized,
+      location: defect.location || 'Not localized',
+      explanation: defect.explanation || null,
+      severity: defect.severity,
+      verification_status:
+        defect.severity === 'HIGH'
+          ? 'DEFECT_HIGH'
+          : defect.severity === 'MEDIUM'
+            ? 'DEFECT_MEDIUM'
+            : defect.severity === 'LOW'
+              ? 'LOW_CONFIDENCE'
+              : 'NEEDS_REVIEW',
+    };
+  });
 
   return {
     ok: true,
@@ -189,6 +209,11 @@ export async function forwardImageToInferenceService(params: {
       overall_status: overallStatus,
       polarity_status: `Image Quality: ${a.image_quality}`,
       orientation_summary: a.inspection_summary,
+      image_quality: a.image_quality,
+      recommendations: a.recommendations,
+      detected_components: a.detected_components,
+      human_review_required: a.human_review_required,
+      human_review_reason: a.human_review_reason,
       detections,
     },
   };

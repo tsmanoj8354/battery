@@ -1,33 +1,38 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  AlertTriangle,
-  Camera,
-  CheckCircle2,
   Download,
-  Eye,
   FileText,
   Image as ImageIcon,
   Loader2,
-  RefreshCw,
-  ScanLine,
-  ShieldAlert,
+  RotateCcw,
   Sparkles,
-  Square,
   Trash2,
   UploadCloud,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { api, parseApiError } from '../services/api';
+import { ImageInspectionViewer } from './ImageInspectionViewer';
+import { DetectionSummaryPanel } from './DetectionSummaryPanel';
+import { ServiceStatusIndicator } from './ServiceStatusIndicator';
+import {
+  buildOverlayDetectionItems,
+  computeComponentCounts,
+  countLocalizedBoxes,
+  deriveComponents,
+  deriveOverallStatus,
+  formatOverallConditionTitle,
+  statusBadgeMeta,
+  type DisplayStageStatus,
+} from '../utils/detectionResults';
 import type {
   GroqBatteryAnalysisResult,
-  GroqDefectSeverity,
-  GroqInspectionStatus,
   GroqVisionStatusResponse,
 } from '../types/battguard';
 
-const MAX_AI_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB limit for Groq base64 vision requests
+const MAX_AI_IMAGE_BYTES = 4 * 1024 * 1024;
 const ACCEPTED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 const ACCEPTED_EXT_RE = /\.(jpe?g|png|webp)$/i;
 
@@ -59,7 +64,6 @@ async function ensurePdfEmbeddableImageBlob(file: File): Promise<{ blob: Blob; f
     return { blob: file, filename: file.name || 'battery-image.jpg' };
   }
 
-  // Convert WEBP (or non-JPEG/PNG MIME) to PNG via offscreen canvas so PDFKit embeds it natively
   return new Promise((resolve) => {
     const url = URL.createObjectURL(file);
     const img = new window.Image();
@@ -101,71 +105,52 @@ async function ensurePdfEmbeddableImageBlob(file: File): Promise<{ blob: Blob; f
   });
 }
 
-function getStatusStyles(status: GroqInspectionStatus) {
-  if (status === 'POTENTIALLY_OK') {
-    return {
-      container: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
-      label: 'POTENTIALLY OK',
-      description: 'No obvious defects observed in visible areas.',
-      Icon: CheckCircle2,
-    };
-  }
-  if (status === 'DEFECT_SUSPECTED') {
-    return {
-      container: 'border-red-500/40 bg-red-500/10 text-red-300',
-      label: 'DEFECT SUSPECTED',
-      description: 'Visible anomalies or suspected defects require immediate verification.',
-      Icon: XCircle,
-    };
-  }
-  return {
-    container: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
-    label: 'NEEDS REVIEW',
-    description: 'Manual human inspection is needed to confirm battery condition.',
-    Icon: AlertTriangle,
-  };
-}
-
-function getSeverityTextClass(severity: GroqDefectSeverity): string {
-  if (severity === 'HIGH') return 'text-red-400';
-  if (severity === 'MEDIUM') return 'text-amber-400';
-  if (severity === 'LOW') return 'text-cyan-400';
-  return 'text-slate-400';
-}
-
+/**
+ * Manual-only battery image inspection workbench sharing the exact same Groq Vision engine,
+ * ImageInspectionViewer (zoom/pan/fullscreen/annotated export), and ComponentAnalysisPanel as Live Scan.
+ * Strictly zero webcam access or live camera controls.
+ */
 export const GroqVisionInspector: React.FC = () => {
   const { user } = useAuth();
+  const { pushToast } = useToast();
+
   const [groqStatus, setGroqStatus] = useState<GroqVisionStatusResponse | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
 
   const [batterySerial, setBatterySerial] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewDims, setPreviewDims] = useState<{ width: number; height: number } | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
 
-  const [cameraOpen, setCameraOpen] = useState(false);
-  const [cameraActive, setCameraActive] = useState(false);
-  const [cameraError, setCameraError] = useState<string | null>(null);
-  const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState('');
+  const [showOverlayBoxes, setShowOverlayBoxes] = useState(true);
+  const [showOverlayLabels, setShowOverlayLabels] = useState(true);
+  const [selectedBoxKey, setSelectedBoxKey] = useState<string | null>(null);
 
   const [analyzing, setAnalyzing] = useState(false);
   const [progressStage, setProgressStage] = useState<string | null>(null);
+  const [progressPct, setProgressPct] = useState(0);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [result, setResult] = useState<GroqBatteryAnalysisResult | null>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
+  const sidebarListRef = useRef<HTMLDivElement | null>(null);
   const previewUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
     previewUrlRef.current = previewUrl;
   }, [previewUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrlRef.current && previewUrlRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(previewUrlRef.current);
+      }
+    };
+  }, []);
 
   const loadGroqStatus = useCallback(async () => {
     setStatusLoading(true);
@@ -183,81 +168,25 @@ export const GroqVisionInspector: React.FC = () => {
     void loadGroqStatus();
   }, [loadGroqStatus]);
 
-  const stopCamera = useCallback(() => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
-    setCameraActive(false);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      stopCamera();
-      if (previewUrlRef.current && previewUrlRef.current.startsWith('blob:')) {
-        URL.revokeObjectURL(previewUrlRef.current);
-      }
-    };
-  }, [stopCamera]);
-
-  const refreshVideoDevices = useCallback(async () => {
-    if (!navigator.mediaDevices?.enumerateDevices) return;
-    try {
-      const devs = await navigator.mediaDevices.enumerateDevices();
-      const cams = devs.filter((d) => d.kind === 'videoinput');
-      setVideoDevices(cams);
-      if (cams.length > 0 && !selectedDeviceId) {
-        setSelectedDeviceId(cams[0].deviceId);
-      }
-    } catch {
-      // ignore enumeration errors
-    }
-  }, [selectedDeviceId]);
-
-  const startCamera = async (deviceIdOverride?: string) => {
-    setCameraError(null);
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Camera access is unavailable in this browser. Upload an image instead.');
-      return;
-    }
-    try {
-      stopCamera();
-      const targetId = deviceIdOverride ?? selectedDeviceId;
-      const constraint: MediaTrackConstraints = targetId
-        ? { deviceId: { exact: targetId }, width: { ideal: 1280 }, height: { ideal: 720 } }
-        : { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } };
-      const stream = await navigator.mediaDevices.getUserMedia({ video: constraint, audio: false });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-      setCameraActive(true);
-      void refreshVideoDevices();
-    } catch {
-      setCameraError('Unable to access camera. Check browser permissions or upload an image file.');
-    }
-  };
-
   const acceptImageFile = (file: File) => {
     const err = validateSelectedImage(file);
     if (err) {
       setUploadError(err);
+      pushToast({ tone: 'error', title: 'Invalid image file', description: err });
       return;
     }
     if (previewUrlRef.current && previewUrlRef.current.startsWith('blob:')) {
       URL.revokeObjectURL(previewUrlRef.current);
     }
-    // Store preview WITHOUT triggering automatic AI analysis
     setSelectedFile(file);
     setPreviewUrl(URL.createObjectURL(file));
+    setPreviewDims(null);
+    setSelectedBoxKey(null);
     setUploadError(null);
     setAnalysisError(null);
     setPdfError(null);
     setResult(null);
+    setProgressPct(0);
   };
 
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -276,54 +205,41 @@ export const GroqVisionInspector: React.FC = () => {
     acceptImageFile(file);
   };
 
-  const handleCapturePhoto = () => {
-    if (!videoRef.current || !canvasRef.current) return;
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    canvas.width = video.videoWidth || 1280;
-    canvas.height = video.videoHeight || 720;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-    canvas.toBlob(
-      (blob) => {
-        if (!blob) {
-          setCameraError('Unable to capture frame from camera. Please try again.');
-          return;
-        }
-        const captured = new File([blob], `battery-camera-${Date.now()}.jpg`, { type: 'image/jpeg' });
-        acceptImageFile(captured);
-        stopCamera();
-        setCameraOpen(false);
-      },
-      'image/jpeg',
-      0.92
-    );
-  };
-
   const handleRemoveImage = () => {
     if (previewUrlRef.current && previewUrlRef.current.startsWith('blob:')) {
       URL.revokeObjectURL(previewUrlRef.current);
     }
     setSelectedFile(null);
     setPreviewUrl(null);
+    setPreviewDims(null);
+    setSelectedBoxKey(null);
     setUploadError(null);
     setAnalysisError(null);
     setPdfError(null);
     setResult(null);
+    setProgressPct(0);
   };
 
   const handleAnalyzeBattery = async () => {
     if (!selectedFile || analyzing) return;
+    if (previewDims && (previewDims.width < 32 || previewDims.height < 32)) {
+      setAnalysisError(
+        `Image dimensions (${previewDims.width}×${previewDims.height}px) are too small. Minimum size is 32×32px.`
+      );
+      return;
+    }
+
     setAnalyzing(true);
     setAnalysisError(null);
     setPdfError(null);
-    setProgressStage('Validating image payload and checking accessible Groq vision models...');
+    setSelectedBoxKey(null);
+    setProgressPct(25);
+    setProgressStage('Uploading photograph and verifying accessible Groq Vision model...');
 
     const stageTimer = window.setTimeout(() => {
-      setProgressStage('Sending battery photograph to Groq Vision API for defect inspection...');
-    }, 1100);
+      setProgressPct(70);
+      setProgressStage('Running component localization and defect inspection via Groq Vision AI...');
+    }, 900);
 
     try {
       const fd = new FormData();
@@ -332,10 +248,20 @@ export const GroqVisionInspector: React.FC = () => {
         fd.append('battery_serial', batterySerial.trim());
       }
       const res = await api.analyzeBatteryWithGroq(fd);
+      setProgressPct(100);
       setResult(res);
       void loadGroqStatus();
+
+      const status = deriveOverallStatus(res);
+      pushToast({
+        tone: status === 'OK' ? 'success' : status === 'DEFECT' ? 'error' : 'warning',
+        title: `Inspection complete · ${formatOverallConditionTitle(status)}`,
+        description: `${res.components?.length ?? res.detected_components.length} component(s) analyzed`,
+      });
     } catch (err) {
-      setAnalysisError(parseApiError(err).message);
+      const msg = parseApiError(err).message;
+      setAnalysisError(msg);
+      pushToast({ tone: 'error', title: 'Analysis failed', description: msg });
       void loadGroqStatus();
     } finally {
       window.clearTimeout(stageTimer);
@@ -369,258 +295,157 @@ export const GroqVisionInspector: React.FC = () => {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
+      pushToast({ tone: 'success', title: 'PDF inspection report downloaded' });
     } catch (err) {
-      setPdfError(parseApiError(err).message);
+      const msg = parseApiError(err).message;
+      setPdfError(msg);
+      pushToast({ tone: 'error', title: 'PDF export failed', description: msg });
     } finally {
       setDownloadingPdf(false);
     }
   };
 
-  const statusMeta = result ? getStatusStyles(result.inspection_status) : null;
+  const components = useMemo(() => (result ? deriveComponents(result) : []), [result]);
+  const counts = useMemo(() => computeComponentCounts(components), [components]);
+  const overlayItems = useMemo(() => buildOverlayDetectionItems(result, components), [components, result]);
+  const localizedBoxCount = useMemo(() => countLocalizedBoxes(overlayItems), [overlayItems]);
+
+  const stageStatus: DisplayStageStatus = useMemo(() => {
+    if (analyzing) return 'PROCESSING';
+    if (analysisError) return 'ERROR';
+    if (result) return deriveOverallStatus(result);
+    return 'IDLE';
+  }, [analysisError, analyzing, result]);
+
+  const stageBadge = statusBadgeMeta(stageStatus);
+  const overallCondition = result ? formatOverallConditionTitle(deriveOverallStatus(result)) : null;
+
+  const handleSelectItem = useCallback((key: string | null) => {
+    setSelectedBoxKey(key);
+    if (!key) return;
+    const el = sidebarListRef.current?.querySelector(`[data-det-key="${key}"]`);
+    if (el && 'scrollIntoView' in el) {
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, []);
 
   return (
-    <div className="space-y-6">
-      {/* Workflow Step Bar + Groq Service Readiness */}
-      <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className={selectedFile ? 'text-cyan-300 font-medium' : 'text-slate-200 font-medium'}>
-            1. Upload Photo
-          </span>
-          <span className="text-slate-600">/</span>
-          <span className={analyzing ? 'text-cyan-300 font-medium' : result ? 'text-slate-200 font-medium' : 'text-slate-400'}>
-            2. AI Analysis
-          </span>
-          <span className="text-slate-600">/</span>
-          <span className={result ? 'text-cyan-300 font-medium' : 'text-slate-400'}>
-            3. AI Output
-          </span>
-          <span className="text-slate-600">/</span>
-          <span className={result ? 'text-slate-200 font-medium' : 'text-slate-400'}>
-            4. Inspection Report
-          </span>
-        </div>
+    <div className="space-y-5">
+      {/* Hidden File Input (Strictly manual photo upload — zero camera capture) */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+        onChange={handleFileInput}
+        className="hidden"
+      />
 
-        <div className="flex items-center gap-3 text-xs">
-          {statusLoading ? (
-            <span className="inline-flex items-center gap-1.5 text-slate-400">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
-              Checking Groq Vision service...
-            </span>
-          ) : groqStatus?.accessible && groqStatus.selected_model ? (
-            <span className="inline-flex items-center gap-2 text-emerald-300">
-              <span className="w-2 h-2 rounded-full bg-emerald-400" />
-              <span>
-                Groq Vision Ready · <span className="font-mono text-slate-200">{groqStatus.selected_model}</span>
-              </span>
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-2 text-amber-300">
-              <span className="w-2 h-2 rounded-full bg-amber-400" />
-              <span>{groqStatus?.detail || 'Groq Vision requires GROQ_API_KEY configuration.'}</span>
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={() => void loadGroqStatus()}
-            title="Refresh Groq Vision model availability"
-            className="p-1.5 text-slate-400 hover:text-slate-100 bg-[#0A101D] border border-[#1E2B45] rounded-md"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${statusLoading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-      </div>
+      {/* AI Service Status Strip */}
+      <ServiceStatusIndicator
+        compact
+        refreshing={statusLoading}
+        onRefresh={() => void loadGroqStatus()}
+        items={[
+          {
+            key: 'pipeline',
+            label: 'SOURCE',
+            value: 'MANUAL UPLOAD',
+            state: selectedFile ? 'online' : 'idle',
+          },
+          {
+            key: 'ai',
+            label: 'GROQ VISION',
+            value: statusLoading
+              ? 'CHECKING'
+              : groqStatus?.accessible
+                ? groqStatus.selected_model || 'READY'
+                : 'UNAVAILABLE',
+            state: statusLoading ? 'checking' : groqStatus?.accessible ? 'online' : 'degraded',
+            detail: groqStatus?.detail,
+          },
+          {
+            key: 'file',
+            label: 'IMAGE',
+            value: selectedFile
+              ? `${formatBytes(selectedFile.size)}${previewDims ? ` · ${previewDims.width}×${previewDims.height}` : ''}`
+              : 'NONE SELECTED',
+            state: selectedFile ? 'active' : 'idle',
+          },
+        ]}
+      />
 
-      {/* Main Two-Column Inspection Workbench */}
-      <div className="grid lg:grid-cols-12 gap-6 items-start">
-        {/* Left Column: 1. PHOTO UPLOAD & 2. ANALYZE BATTERY */}
-        <div className="lg:col-span-5 bg-[#0D1422] border border-[#1E2B45] rounded-lg p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2B45] pb-3">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-100">1. Battery Photo Input</h2>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                JPG, JPEG, PNG, or WEBP up to 4 MB. Upload waits for manual trigger.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                if (cameraOpen) {
-                  stopCamera();
-                  setCameraOpen(false);
-                } else {
-                  setCameraOpen(true);
-                  void refreshVideoDevices();
-                }
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors ${
-                cameraOpen
-                  ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
-                  : 'bg-[#121B2D] border-[#253554] text-slate-200 hover:bg-[#18233A]'
-              }`}
-            >
-              <Camera className="w-3.5 h-3.5" />
-              {cameraOpen ? 'Close Camera' : 'Capture from Camera'}
-            </button>
-          </div>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
-            onChange={handleFileInput}
-            className="hidden"
-          />
-
-          {/* Camera Capture Drawer */}
-          {cameraOpen && (
-            <div className="bg-[#0A101D] border border-[#1E2B45] rounded-md p-3 space-y-3">
-              <div className="relative aspect-video bg-[#070B14] border border-[#1E2B45] rounded-md overflow-hidden flex items-center justify-center">
-                <video
-                  ref={videoRef}
-                  playsInline
-                  muted
-                  className={`w-full h-full object-contain ${cameraActive ? 'block' : 'hidden'}`}
-                />
-                {!cameraActive && (
-                  <div className="text-center p-4 space-y-2">
-                    <Camera className="w-7 h-7 text-slate-500 mx-auto" />
-                    <p className="text-xs text-slate-400">
-                      {cameraError || 'Start your camera to capture a battery photograph.'}
-                    </p>
-                  </div>
-                )}
-              </div>
-              <canvas ref={canvasRef} className="hidden" />
-
+      {/* 2-Panel Upload Controls + Interactive Visual Viewport + Component Intelligence */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        {/* Left/Center Inspection Workbench (8 cols) */}
+        <div className="xl:col-span-8 space-y-3.5">
+          {/* Input & Action Toolbar */}
+          <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-2">
-                {videoDevices.length > 0 && (
-                  <select
-                    value={selectedDeviceId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      setSelectedDeviceId(nextId);
-                      if (cameraActive) void startCamera(nextId);
-                    }}
-                    aria-label="Select camera device"
-                    className="px-2.5 py-1.5 text-xs bg-[#0D1422] border border-[#253554] rounded-md text-slate-200 max-w-[200px]"
-                  >
-                    {videoDevices.map((dev, idx) => (
-                      <option key={dev.deviceId || idx} value={dev.deviceId}>
-                        {dev.label || `Camera ${idx + 1}`}
-                      </option>
-                    ))}
-                  </select>
-                )}
+                <button
+                  type="button"
+                  disabled={analyzing}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-100 bg-[#121B2D] hover:bg-[#18233A] border border-[#253554] disabled:opacity-50 rounded-md whitespace-nowrap"
+                >
+                  <ImageIcon className="w-3.5 h-3.5 text-cyan-400" />
+                  {selectedFile ? 'Replace Image' : 'Browse Image'}
+                </button>
 
-                {!cameraActive ? (
+                {selectedFile && (
                   <button
                     type="button"
-                    onClick={() => void startCamera()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-100 bg-[#121B2D] hover:bg-[#18233A] border border-[#253554] rounded-md"
+                    disabled={analyzing}
+                    onClick={handleRemoveImage}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-300 bg-red-500/10 hover:bg-red-500/20 border border-red-500/35 disabled:opacity-50 rounded-md whitespace-nowrap"
                   >
-                    <Camera className="w-3.5 h-3.5 text-cyan-400" />
-                    Start Camera
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Remove Image
                   </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={handleCapturePhoto}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded-md"
-                    >
-                      <Camera className="w-3.5 h-3.5" />
-                      Capture Photo
-                    </button>
-                    <button
-                      type="button"
-                      onClick={stopCamera}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-300 bg-[#121B2D] border border-[#253554] rounded-md"
-                    >
-                      <Square className="w-3.5 h-3.5" />
-                      Stop
-                    </button>
-                  </>
                 )}
-              </div>
-            </div>
-          )}
 
-          {/* Drag-and-Drop Dropzone OR Uploaded Image Preview */}
-          {!previewUrl ? (
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragActive(true);
-              }}
-              onDragLeave={(e) => {
-                e.preventDefault();
-                setDragActive(false);
-              }}
-              onDrop={handleDrop}
-              className={`border border-dashed rounded-md p-8 text-center transition-colors ${
-                dragActive
-                  ? 'border-cyan-400 bg-cyan-500/10'
-                  : 'border-[#2C3E63] bg-[#0A101D] hover:border-cyan-500/50'
-              }`}
-            >
-              <UploadCloud className="w-8 h-8 text-cyan-400 mx-auto mb-3" />
-              <div className="text-sm font-medium text-slate-200">
-                Drag and drop battery image here
+                <button
+                  type="button"
+                  disabled={!selectedFile || analyzing}
+                  onClick={() => void handleAnalyzeBattery()}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 rounded-md whitespace-nowrap"
+                >
+                  {analyzing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                  {analyzing ? 'Analyzing Battery...' : 'Analyze Battery'}
+                </button>
               </div>
-              <p className="text-xs text-slate-400 mt-1 mb-4">
-                Supports JPG, JPEG, PNG, and WEBP (maximum 4.0 MB)
-              </p>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded-md"
-              >
-                <ImageIcon className="w-3.5 h-3.5" />
-                Upload Photo
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div className="bg-[#070B14] border border-[#1E2B45] rounded-md overflow-hidden">
-                <img
-                  src={previewUrl}
-                  alt="Uploaded battery preview"
-                  className="w-full max-h-[340px] object-contain mx-auto"
+
+              <div className="flex items-center gap-2 text-xs">
+                <label htmlFor="groq-battery-serial" className="text-slate-400 whitespace-nowrap">
+                  Pack Serial
+                </label>
+                <input
+                  id="groq-battery-serial"
+                  type="text"
+                  placeholder="BG-CELL-2026-041"
+                  value={batterySerial}
+                  onChange={(e) => setBatterySerial(e.target.value)}
+                  disabled={analyzing}
+                  className="w-40 px-2.5 py-1.5 text-xs font-mono bg-[#0A101D] border border-[#253554] rounded-md text-cyan-300"
                 />
               </div>
-
-              {selectedFile && (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#0A101D] border border-[#1E2B45] rounded-md text-xs">
-                  <div className="min-w-0">
-                    <div className="font-mono text-slate-200 truncate">{selectedFile.name}</div>
-                    <div className="text-[11px] text-slate-400 font-mono tabular-nums">
-                      {formatBytes(selectedFile.size)} · {selectedFile.type || 'image'}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={analyzing}
-                      onClick={() => fileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-[#121B2D] hover:bg-[#18233A] border border-[#253554] disabled:opacity-50 rounded-md"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      Replace Image
-                    </button>
-                    <button
-                      type="button"
-                      disabled={analyzing}
-                      onClick={handleRemoveImage}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-300 bg-red-500/10 hover:bg-red-500/20 border border-red-500/35 disabled:opacity-50 rounded-md"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      Remove
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
-          )}
+
+            {analyzing && (
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between text-[11px] font-mono text-cyan-300">
+                  <span>{progressStage || 'Processing image...'}</span>
+                  <span className="tabular-nums">{progressPct}%</span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-[#070B14] overflow-hidden border border-[#1E2B45]">
+                  <div
+                    className="h-full bg-cyan-400 transition-[width] duration-300"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
 
           {uploadError && (
             <div className="p-3 rounded-md bg-red-950/30 border border-red-500/40 text-xs text-red-200 flex items-start gap-2">
@@ -629,309 +454,284 @@ export const GroqVisionInspector: React.FC = () => {
             </div>
           )}
 
-          {/* Optional Battery Serial + Manual Trigger */}
-          <div className="pt-2 border-t border-[#1E2B45] space-y-3">
-            <div>
-              <label htmlFor="groq-battery-serial" className="block text-[11px] font-medium text-slate-400 mb-1">
-                Battery Serial / Pack ID (Optional)
-              </label>
-              <input
-                id="groq-battery-serial"
-                type="text"
-                placeholder="e.g. BG-CELL-2026-041"
-                value={batterySerial}
-                onChange={(e) => setBatterySerial(e.target.value)}
-                disabled={analyzing}
-                className="w-full px-3 py-2 text-xs font-mono bg-[#0A101D] border border-[#253554] rounded-md text-slate-100"
-              />
+          {analysisError && (
+            <div className="px-4 py-2.5 rounded-md bg-red-950/30 border border-red-500/40 text-xs text-red-200 flex items-center justify-between gap-3">
+              <span>{analysisError}</span>
+              {selectedFile && (
+                <button
+                  type="button"
+                  disabled={analyzing}
+                  onClick={() => void handleAnalyzeBattery()}
+                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-100 whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Main Zoomable ImageInspectionViewer */}
+          <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-[#1E2B45] bg-[#0A101D] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-medium text-slate-200">
+                <ImageIcon className="w-3.5 h-3.5 text-cyan-400" />
+                {selectedFile ? selectedFile.name : 'Visual Inspection Stage'}
+              </span>
+
+              <div className="flex items-center gap-2.5 text-[11px] font-mono tabular-nums">
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border font-semibold ${stageBadge.box}`}
+                >
+                  <stageBadge.Icon
+                    className={`w-3 h-3 ${stageStatus === 'PROCESSING' ? 'animate-spin' : ''}`}
+                  />
+                  {stageBadge.label}
+                </span>
+                {previewDims && (
+                  <span className="text-slate-400">
+                    {previewDims.width}×{previewDims.height}
+                  </span>
+                )}
+              </div>
             </div>
 
-            <button
-              type="button"
-              disabled={!selectedFile || analyzing}
-              onClick={() => void handleAnalyzeBattery()}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold tracking-wide text-slate-950 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 rounded-md transition-colors"
-            >
-              {analyzing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-              {analyzing ? 'ANALYZING BATTERY...' : 'ANALYZE BATTERY'}
-            </button>
-
-            {progressStage && (
-              <div className="p-3 rounded-md bg-cyan-950/25 border border-cyan-500/35 text-xs text-cyan-200 flex items-center gap-2">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400 shrink-0" />
-                <span>{progressStage}</span>
+            {!previewUrl ? (
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragActive(true);
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault();
+                  setDragActive(false);
+                }}
+                onDrop={handleDrop}
+                className={`aspect-video flex flex-col items-center justify-center p-8 text-center transition-colors border-2 border-dashed m-4 rounded-md bg-tech-grid ${
+                  dragActive
+                    ? 'border-cyan-400 bg-cyan-500/10'
+                    : 'border-[#2C3E63] bg-[#060911] hover:border-cyan-500/50'
+                }`}
+              >
+                <UploadCloud className="w-10 h-10 text-cyan-400 mb-3" />
+                <div className="text-sm font-medium text-slate-200">
+                  Drag and drop a battery photograph here
+                </div>
+                <p className="text-xs text-slate-400 mt-1 mb-5 max-w-sm">
+                  Supports JPG, JPEG, PNG, and WEBP up to 4.00 MB. Runs Groq Vision localization and defect inspection.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded-md whitespace-nowrap"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  Upload Photo
+                </button>
               </div>
+            ) : (
+              <ImageInspectionViewer
+                imageUrl={previewUrl}
+                imageAlt="Uploaded battery inspection preview"
+                mediaWidth={previewDims?.width ?? 0}
+                mediaHeight={previewDims?.height ?? 0}
+                overlayItems={overlayItems}
+                selectedKey={selectedBoxKey}
+                onSelectKey={handleSelectItem}
+                showBoxes={showOverlayBoxes}
+                onToggleBoxes={() => setShowOverlayBoxes((v) => !v)}
+                showLabels={showOverlayLabels}
+                onToggleLabels={() => setShowOverlayLabels((v) => !v)}
+                downloadFilename={
+                  result
+                    ? `battguard-annotated-${result.battery_serial || result.analysis_id}`
+                    : 'battguard-preview'
+                }
+                onImageLoadDims={setPreviewDims}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragActive(true);
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault();
+                  setDragActive(false);
+                }}
+                onDrop={handleDrop}
+                dragActive={dragActive}
+                bottomLeftLegend={
+                  showOverlayBoxes && localizedBoxCount > 0 ? (
+                    <div className="px-2.5 py-1 rounded bg-[#060911]/90 border border-[#253554] text-[10px] font-mono text-slate-300 flex items-center gap-3 backdrop-blur-sm">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2 h-2 rounded-sm bg-emerald-500" />
+                        OK
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2 h-2 rounded-sm bg-red-500" />
+                        DEFECT
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2 h-2 rounded-sm bg-amber-500" />
+                        NEEDS_REVIEW
+                      </span>
+                      <span className="text-slate-400 tabular-nums">{localizedBoxCount} boxes</span>
+                    </div>
+                  ) : null
+                }
+              />
             )}
 
-            {analysisError && (
-              <div className="p-3 rounded-md bg-red-950/30 border border-red-500/40 text-xs text-red-200 flex items-start gap-2">
-                <XCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <div className="font-semibold text-red-300">AI Analysis Failed</div>
-                  <div>{analysisError}</div>
+            {/* Summary Stats Bar Below Image */}
+            {result && (
+              <div className="px-4 py-2.5 border-t border-[#1E2B45] bg-[#0A101D] grid grid-cols-2 sm:grid-cols-6 gap-3 text-[11px] font-mono tabular-nums">
+                <div>
+                  <div className="text-slate-500">Condition</div>
+                  <div className={`font-semibold ${stageBadge.text}`}>{overallCondition}</div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Components</div>
+                  <div className="text-slate-200 font-semibold">{counts.total}</div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Verified OK</div>
+                  <div className="text-emerald-400 font-semibold">{counts.ok}</div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Defects</div>
+                  <div className="text-red-400 font-semibold">{counts.defect}</div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Needs Review</div>
+                  <div className="text-amber-400 font-semibold">{counts.review}</div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Timestamp</div>
+                  <div className="text-slate-300 truncate">{new Date(result.analyzed_at).toLocaleTimeString()}</div>
                 </div>
               </div>
             )}
           </div>
         </div>
 
-        {/* Right Column: 3. AI OUTPUT DASHBOARD (A-H) & 4. INSPECTION REPORT */}
-        <div className="lg:col-span-7 space-y-6">
-          {!result ? (
-            <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg p-8 text-center space-y-3">
-              <Eye className="w-8 h-8 text-slate-600 mx-auto" />
-              <div className="text-sm font-semibold text-slate-200">AI Output & Inspection Report</div>
-              <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
-                Upload or capture a battery photograph, review the preview, and click{' '}
-                <span className="font-semibold text-cyan-300">ANALYZE BATTERY</span> to run live Groq Vision defect inspection.
-              </p>
-              <div className="grid sm:grid-cols-3 gap-3 pt-4 text-left text-[11px] text-slate-400">
-                <div className="p-3 bg-[#0A101D] border border-[#1E2B45] rounded-md">
-                  <div className="font-medium text-slate-200 mb-1">Defects Checked</div>
-                  Terminals, corrosion, cracks, connectors, insulation, and orientation errors.
-                </div>
-                <div className="p-3 bg-[#0A101D] border border-[#1E2B45] rounded-md">
-                  <div className="font-medium text-slate-200 mb-1">Verified Models</div>
-                  Dynamically checks Groq&apos;s official model listing before running inference.
-                </div>
-                <div className="p-3 bg-[#0A101D] border border-[#1E2B45] rounded-md">
-                  <div className="font-medium text-slate-200 mb-1">PDF Report Export</div>
-                  Exports report with embedded image, defect breakdown, severity, and review warnings.
-                </div>
-              </div>
-            </div>
-          ) : (
-            <>
-              {/* AI OUTPUT DASHBOARD */}
-              <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg p-5 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2B45] pb-3">
-                  <h2 className="text-sm font-semibold text-slate-100">3. AI Inspection Output</h2>
-                  <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                    ID: {result.analysis_id}
-                  </span>
-                </div>
-
-                {/* A. Inspection Status + F. Confidence + G. Image Quality */}
-                <div className="grid sm:grid-cols-3 gap-3">
-                  {statusMeta && (
-                    <div className={`sm:col-span-2 p-3.5 rounded-md border flex items-start gap-3 ${statusMeta.container}`}>
-                      <statusMeta.Icon className="w-5 h-5 shrink-0 mt-0.5" />
-                      <div>
-                        <div className="text-[11px] opacity-80">Inspection Status</div>
-                        <div className="text-base font-bold font-mono tracking-tight">{statusMeta.label}</div>
-                        <div className="text-xs opacity-90 mt-0.5">{statusMeta.description}</div>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="p-3.5 bg-[#0A101D] border border-[#1E2B45] rounded-md space-y-2 text-xs">
-                    <div>
-                      <div className="text-[11px] text-slate-400">Image Quality</div>
-                      <div
-                        className={`font-mono font-semibold mt-0.5 ${
-                          result.image_quality === 'GOOD' ? 'text-emerald-400' : 'text-amber-400'
-                        }`}
-                      >
-                        {result.image_quality}
-                      </div>
-                    </div>
-                    <div className="pt-2 border-t border-[#162136]">
-                      <div className="text-[11px] text-slate-400">Confidence</div>
-                      <div className="font-mono font-semibold text-slate-200 tabular-nums mt-0.5">
-                        {result.confidence !== null
-                          ? `${(result.confidence * 100).toFixed(1)}%`
-                          : 'Not provided'}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* H. Human Review Indicator & Warning */}
-                <div
-                  className={`p-3.5 rounded-md border flex items-start gap-3 text-xs ${
-                    result.human_review_required
-                      ? 'bg-red-950/25 border-red-500/40 text-red-100'
-                      : 'bg-amber-950/20 border-amber-500/35 text-amber-100'
-                  }`}
-                >
-                  <ShieldAlert
-                    className={`w-4 h-4 shrink-0 mt-0.5 ${
-                      result.human_review_required ? 'text-red-400' : 'text-amber-400'
-                    }`}
-                  />
-                  <div className="space-y-1">
-                    <div className="font-semibold">
-                      {result.human_review_required
-                        ? 'Human Review Required'
-                        : 'Human Verification Advisory'}
-                    </div>
-                    <p className="text-slate-300 leading-relaxed">{result.human_review_reason}</p>
-                  </div>
-                </div>
-
-                {/* B. Inspection Summary */}
-                <div className="space-y-1.5">
-                  <div className="text-xs font-medium text-slate-300">Inspection Summary</div>
-                  <p className="text-xs text-slate-300 leading-relaxed p-3 bg-[#0A101D] border border-[#1E2B45] rounded-md">
-                    {result.inspection_summary}
-                  </p>
-                </div>
-
-                {/* C. Detected Components */}
-                <div className="space-y-1.5">
-                  <div className="text-xs font-medium text-slate-300">
-                    Detected Components ({result.detected_components.length})
-                  </div>
-                  {result.detected_components.length === 0 ? (
-                    <p className="text-xs text-slate-500">No components explicitly identified.</p>
-                  ) : (
-                    <div className="grid sm:grid-cols-2 gap-2">
-                      {result.detected_components.map((component, idx) => (
-                        <div
-                          key={`${component}-${idx}`}
-                          className="px-3 py-2 bg-[#0A101D] border border-[#1E2B45] rounded-md text-xs text-slate-200 flex items-center gap-2"
-                        >
-                          <ScanLine className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                          <span>{component}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* D. Detected Defects */}
-                <div className="space-y-2">
-                  <div className="text-xs font-medium text-slate-300">
-                    Detected Defects ({result.detected_defects.length})
-                  </div>
-                  {result.detected_defects.length === 0 ? (
-                    <div className="p-3 bg-[#0A101D] border border-[#1E2B45] rounded-md text-xs text-emerald-300">
-                      No visible defects suspected in the analyzed battery image.
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {result.detected_defects.map((defect, idx) => (
-                        <div
-                          key={`${defect.name}-${idx}`}
-                          className="p-3.5 bg-[#0A101D] border border-[#1E2B45] rounded-md space-y-1.5 text-xs"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-semibold text-slate-100">{defect.name}</span>
-                            <span className={`font-mono font-semibold ${getSeverityTextClass(defect.severity)}`}>
-                              SEVERITY: {defect.severity}
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-slate-400">
-                            Location: <span className="text-slate-200">{defect.location}</span>
-                          </div>
-                          <p className="text-slate-300 leading-relaxed">{defect.explanation}</p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* E. AI Recommendations */}
-                <div className="space-y-2">
-                  <div className="text-xs font-medium text-slate-300">AI Recommendations</div>
-                  <ol className="space-y-1.5 p-3 bg-[#0A101D] border border-[#1E2B45] rounded-md text-xs text-slate-300 list-decimal list-inside">
-                    {result.recommendations.map((rec, idx) => (
-                      <li key={idx} className="leading-relaxed">
-                        {rec}
-                      </li>
-                    ))}
-                  </ol>
-                </div>
-              </div>
-
-              {/* 4. INSPECTION REPORT (PDF) */}
-              <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E2B45] pb-3">
-                  <div className="flex items-center gap-2">
-                    <FileText className="w-4 h-4 text-cyan-400" />
-                    <h2 className="text-sm font-semibold text-slate-100">4. Inspection Report (PDF)</h2>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={downloadingPdf}
-                    onClick={() => void handleDownloadPdf()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 rounded-md"
-                  >
-                    {downloadingPdf ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Download className="w-3.5 h-3.5" />
-                    )}
-                    {downloadingPdf ? 'Generating PDF...' : 'Download PDF'}
-                  </button>
-                </div>
-
-                <div className="grid sm:grid-cols-2 gap-3 text-xs">
-                  <div className="p-3 bg-[#0A101D] border border-[#1E2B45] rounded-md">
-                    <div className="text-[11px] text-slate-400">Inspection Date & Time</div>
-                    <div className="font-mono text-slate-200 tabular-nums mt-0.5">
-                      {new Date(result.analyzed_at).toLocaleString()}
-                    </div>
-                  </div>
-                  <div className="p-3 bg-[#0A101D] border border-[#1E2B45] rounded-md">
-                    <div className="text-[11px] text-slate-400">Verified AI Model</div>
-                    <div className="font-mono text-slate-200 mt-0.5 truncate">{result.model}</div>
-                  </div>
-                </div>
-
-                <div className="text-[11px] text-slate-400">
-                  Exported PDF includes the uploaded photograph, verified AI model name, inspection date and time,
-                  status, detected defects with severity, observations, recommendations, and human review warning. This
-                  automated visual check is an inspection aid and not a certified industrial defect detector.
-                </div>
-
-                {result.saved_to_account ? (
-                  <div className="p-3 rounded-md bg-emerald-950/20 border border-emerald-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="text-emerald-200">
-                      Saved to your account inspection history &amp; reports.
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <Link
-                        to="/user/inspections"
-                        className="px-2.5 py-1 bg-[#121B2D] hover:bg-[#18233A] border border-[#253554] text-slate-200 rounded"
-                      >
-                        Inspections
-                      </Link>
-                      <Link
-                        to="/user/reports"
-                        className="px-2.5 py-1 bg-[#121B2D] hover:bg-[#18233A] border border-[#253554] text-slate-200 rounded"
-                      >
-                        Reports
-                      </Link>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="p-3 rounded-md bg-[#0A101D] border border-[#1E2B45] flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="text-slate-300">
-                      {user
-                        ? 'Temporary inspection output (database record was not persisted).'
-                        : 'Public guest session — analysis is not saved permanently to database history.'}
-                    </span>
-                    {!user && (
-                      <Link to="/login" className="text-cyan-300 hover:text-cyan-200 font-medium">
-                        Sign in to save future scans
-                      </Link>
-                    )}
-                  </div>
-                )}
-
-                {pdfError && (
-                  <div className="p-3 rounded-md bg-red-950/30 border border-red-500/40 text-xs text-red-200 flex items-start gap-2">
-                    <XCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                    <span>{pdfError}</span>
-                  </div>
-                )}
-              </div>
-            </>
-          )}
+        {/* Right: AI Component Intelligence Sidebar (4 cols) */}
+        <div className="xl:col-span-4">
+          <DetectionSummaryPanel
+            result={result}
+            components={components}
+            localizedBoxCount={localizedBoxCount}
+            selectedBoxKey={selectedBoxKey}
+            onSelectBoxKey={setSelectedBoxKey}
+            modelLabel={groqStatus?.selected_model}
+            emptyTitle="Ready for Image Inspection"
+            emptyDescription="Upload a battery image and click Analyze Battery to detect components, draw zoomable bounding boxes, classify defects, and export PDF reports."
+            listRef={sidebarListRef}
+          />
         </div>
       </div>
+
+      {/* Recommendations & PDF Inspection Report */}
+      {result && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="lg:col-span-5 bg-[#0D1422] border border-[#1E2B45] rounded-lg p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-slate-100">AI Recommendations</h2>
+            {result.recommendations.length === 0 ? (
+              <p className="text-xs text-slate-400">No additional action items returned.</p>
+            ) : (
+              <ol className="space-y-2 p-3 bg-[#0A101D] border border-[#1E2B45] rounded-md text-xs text-slate-300 list-decimal list-inside">
+                {result.recommendations.map((rec, idx) => (
+                  <li key={idx} className="leading-relaxed">
+                    {rec}
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+
+          <div className="lg:col-span-7 bg-[#0D1422] border border-[#1E2B45] rounded-lg p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E2B45] pb-3">
+              <div className="flex items-center gap-2">
+                <FileText className="w-4 h-4 text-cyan-400" />
+                <h2 className="text-sm font-semibold text-slate-100">Inspection Report (PDF)</h2>
+              </div>
+
+              <button
+                type="button"
+                disabled={downloadingPdf}
+                onClick={() => void handleDownloadPdf()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 rounded-md whitespace-nowrap"
+              >
+                {downloadingPdf ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                {downloadingPdf ? 'Generating PDF...' : 'Download PDF Report'}
+              </button>
+            </div>
+
+            <div className="grid sm:grid-cols-3 gap-3 text-xs">
+              <div className="p-3 bg-[#0A101D] border border-[#1E2B45] rounded-md">
+                <div className="text-[11px] text-slate-400">Inspection Date &amp; Time</div>
+                <div className="font-mono text-slate-200 tabular-nums mt-0.5">
+                  {new Date(result.analyzed_at).toLocaleString()}
+                </div>
+              </div>
+              <div className="p-3 bg-[#0A101D] border border-[#1E2B45] rounded-md">
+                <div className="text-[11px] text-slate-400">Report ID</div>
+                <div className="font-mono text-cyan-300 mt-0.5 truncate">{result.analysis_id}</div>
+              </div>
+              <div className="p-3 bg-[#0A101D] border border-[#1E2B45] rounded-md">
+                <div className="text-[11px] text-slate-400">Verified AI Model</div>
+                <div className="font-mono text-slate-200 mt-0.5 truncate">{result.model}</div>
+              </div>
+            </div>
+
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Exported PDF embeds both the original photograph and the annotated detection image with bounding boxes,
+              component names, confidence percentages, defect descriptions, overall result, and timestamp.
+            </p>
+
+            {result.saved_to_account ? (
+              <div className="p-3 rounded-md bg-emerald-950/20 border border-emerald-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-emerald-200">Saved to your Neon DB inspection history &amp; reports.</span>
+                <div className="flex items-center gap-2">
+                  <Link
+                    to="/user/inspections"
+                    className="px-2.5 py-1 bg-[#121B2D] hover:bg-[#18233A] border border-[#253554] text-slate-200 rounded"
+                  >
+                    Inspections
+                  </Link>
+                  <Link
+                    to="/user/reports"
+                    className="px-2.5 py-1 bg-[#121B2D] hover:bg-[#18233A] border border-[#253554] text-slate-200 rounded"
+                  >
+                    Reports
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <div className="p-3 rounded-md bg-[#0A101D] border border-[#1E2B45] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-slate-300">
+                  {user
+                    ? 'Temporary inspection output (database record was not persisted).'
+                    : 'Public guest session — analysis is not saved permanently to database history.'}
+                </span>
+                {!user && (
+                  <Link to="/login" className="text-cyan-300 hover:text-cyan-200 font-medium">
+                    Sign in to save future scans
+                  </Link>
+                )}
+              </div>
+            )}
+
+            {pdfError && (
+              <div className="p-3 rounded-md bg-red-950/30 border border-red-500/40 text-xs text-red-200 flex items-start gap-2">
+                <XCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <span>{pdfError}</span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

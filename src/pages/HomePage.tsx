@@ -95,7 +95,7 @@ export const HomePage: React.FC = () => {
 
           <div className="flex flex-wrap items-center gap-3">
             <Link
-              to={user ? '/user/scan' : '/public/scan'}
+              to={user ? '/user/upload-scan' : '/public/scan'}
               className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded-md transition-colors"
             >
               <ScanLine className="w-4 h-4" />

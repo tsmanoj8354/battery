@@ -1,14 +1,32 @@
 import { config } from './config';
 
 export type GroqInspectionStatus = 'POTENTIALLY_OK' | 'DEFECT_SUSPECTED' | 'NEEDS_REVIEW';
+export type GroqComponentStatus = 'OK' | 'DEFECT' | 'NEEDS_REVIEW';
 export type GroqDefectSeverity = 'LOW' | 'MEDIUM' | 'HIGH' | 'UNKNOWN';
 export type GroqImageQuality = 'GOOD' | 'POOR';
+
+export interface GroqBoundingBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface GroqLocalizedComponent {
+  name: string;
+  confidence: number | null;
+  status: GroqComponentStatus;
+  defect_description: string | null;
+  bounding_box: GroqBoundingBox | null;
+}
 
 export interface GroqDetectedDefect {
   name: string;
   location: string;
   explanation: string;
   severity: GroqDefectSeverity;
+  bbox_xyxy?: [number, number, number, number] | null;
+  bounding_box?: GroqBoundingBox | null;
 }
 
 export interface GroqBatteryAnalysisResult {
@@ -19,6 +37,11 @@ export interface GroqBatteryAnalysisResult {
   analyzed_at: string;
   battery_serial: string | null;
   inspection_status: GroqInspectionStatus;
+  overall_status: GroqComponentStatus;
+  needs_review: boolean;
+  components: GroqLocalizedComponent[];
+  defects: GroqDetectedDefect[];
+  localization_note: string;
   inspection_summary: string;
   detected_components: string[];
   detected_defects: GroqDetectedDefect[];
@@ -249,26 +272,40 @@ export async function getGroqVisionServiceStatus(probeLive = true): Promise<Groq
 const BATTERY_INSPECTION_SYSTEM_PROMPT = `You are a meticulous quality assurance vision inspector for Smart Battery Assembly Guardian.
 Analyze ONLY what is visibly observable in the uploaded photograph.
 
-Inspect carefully for:
-1. Positive terminal damage
-2. Negative terminal damage
-3. Corrosion and rust
-4. Cracks and physical deformation
-5. Missing visible components
-6. Incorrect terminal orientation
-7. Loose or disconnected connectors
-8. Insulation damage
-9. Abnormal assembly
-10. Visible manufacturing defects
+Step 1 — Identify visible battery assembly components (ONLY those actually visible in the image):
+Examples include BMS control board, battery cell matrix / nickel busbars, positive/negative terminals, locking connectors, thermal interface strip, wiring harness, protective casing, insulation wrap, labels. Do NOT list components that are not clearly visible.
+
+Step 2 — Inspect for visible defects:
+1. Positive or negative terminal damage
+2. Terminal corrosion and rust
+3. Cracks, leakage, swelling, or physical deformation
+4. Missing visible components (never hidden/occluded ones)
+5. Incorrect terminal orientation / polarity
+6. Loose or damaged connectors / connections
+7. Visible insulation damage
+8. Abnormal assembly or manufacturing defects
 
 Strict honesty rules:
-- NEVER invent, guess, or exaggerate defects that are not clearly visible.
-- NEVER identify hidden, occluded, backlit, or internal components as missing.
-- If the image is blurry, poorly lit, obstructed, heavily cropped, or does not clearly show a battery/assembly, set "inspection_status": "NEEDS_REVIEW", set "image_quality": "POOR" (or "GOOD" if sharp but off-subject), and set "human_review_required": true.
-- Set "confidence" to null unless you can justify a meaningful calibrated confidence score (0.0 to 1.0); never invent arbitrary percentages.
+- NEVER invent, guess, or exaggerate components or defects that are not clearly visible.
+- NEVER mark an unrecognized, blurry, occluded, or ambiguous component as "OK" — use "NEEDS_REVIEW".
+- If the image is blurry, poorly lit, obstructed, heavily cropped, blank, or does not clearly show a battery/assembly: return "components": [], set "overall_status": "NEEDS_REVIEW", "inspection_status": "NEEDS_REVIEW", "image_quality": "POOR" (or "GOOD" if sharp but off-subject), "needs_review": true, and "human_review_required": true.
+- Set "confidence" to null unless you can honestly justify a value between 0.0 and 1.0; never fabricate arbitrary percentages.
+- For "bounding_box", provide normalized coordinates { "x": 0..1, "y": 0..1, "width": 0..1, "height": 0..1 } relative to the full image (origin top-left) ONLY when the region can be genuinely localized. Otherwise set "bounding_box": null. NEVER invent fake boxes or return full-frame { x: 0, y: 0, width: 1, height: 1 }.
+- Do not confuse component identification with defect detection. A component with no visible defect gets status "OK"; a component showing a visible defect gets status "DEFECT" and a concise "defect_description".
 
 Respond strictly with a single valid JSON object matching this exact schema:
 {
+  "components": [
+    {
+      "name": "visibly identified component name",
+      "confidence": null,
+      "status": "OK" | "DEFECT" | "NEEDS_REVIEW",
+      "defect_description": null,
+      "bounding_box": { "x": 0.10, "y": 0.15, "width": 0.25, "height": 0.20 }
+    }
+  ],
+  "overall_status": "OK" | "DEFECT" | "NEEDS_REVIEW",
+  "needs_review": true,
   "inspection_status": "POTENTIALLY_OK" | "DEFECT_SUSPECTED" | "NEEDS_REVIEW",
   "inspection_summary": "concise factual description of what is visible in the battery assembly photo",
   "detected_components": ["list of visually identified parts/components"],
@@ -277,7 +314,8 @@ Respond strictly with a single valid JSON object matching this exact schema:
       "name": "short defect label",
       "location": "where in the image (e.g. top-right positive terminal, lower casing seam, or 'Not localized')",
       "explanation": "factual visual explanation",
-      "severity": "LOW" | "MEDIUM" | "HIGH" | "UNKNOWN"
+      "severity": "LOW" | "MEDIUM" | "HIGH" | "UNKNOWN",
+      "bounding_box": { "x": 0.10, "y": 0.15, "width": 0.20, "height": 0.18 }
     }
   ],
   "recommendations": ["practical inspection / operator next steps"],
@@ -315,6 +353,88 @@ function extractJsonObject(rawText: string): Record<string, unknown> {
   }
 }
 
+function parseConfidenceValue(raw: unknown): number | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
+  if (raw >= 0 && raw <= 1) return Number(raw.toFixed(4));
+  if (raw > 1 && raw <= 100) return Number((raw / 100).toFixed(4));
+  return null;
+}
+
+function xyxyToBoundingBox(xyxy: [number, number, number, number] | null): GroqBoundingBox | null {
+  if (!xyxy) return null;
+  const [x1, y1, x2, y2] = xyxy;
+  const width = x2 - x1;
+  const height = y2 - y1;
+  if (width < 0.02 || height < 0.02) return null;
+  if (width > 0.96 && height > 0.96) return null;
+  return {
+    x: Number(x1.toFixed(4)),
+    y: Number(y1.toFixed(4)),
+    width: Number(width.toFixed(4)),
+    height: Number(height.toFixed(4)),
+  };
+}
+
+function boundingBoxToXyxy(box: GroqBoundingBox | null): [number, number, number, number] | null {
+  if (!box) return null;
+  return [
+    Number(box.x.toFixed(4)),
+    Number(box.y.toFixed(4)),
+    Number(Math.min(1, box.x + box.width).toFixed(4)),
+    Number(Math.min(1, box.y + box.height).toFixed(4)),
+  ];
+}
+
+function parseNormalizedBbox(rawBox: unknown): [number, number, number, number] | null {
+  if (!Array.isArray(rawBox) || rawBox.length !== 4) return null;
+  const nums = rawBox.map((v) => Number(v));
+  if (nums.some((n) => !Number.isFinite(n))) return null;
+  const maxVal = Math.max(...nums);
+  const scale = maxVal > 1.5 && maxVal <= 1000 ? 1000 : 1;
+  const [rawX1, rawY1, rawX2, rawY2] = nums.map((n) => n / scale);
+  const x1 = Math.max(0, Math.min(1, Math.min(rawX1, rawX2)));
+  const y1 = Math.max(0, Math.min(1, Math.min(rawY1, rawY2)));
+  const x2 = Math.max(0, Math.min(1, Math.max(rawX1, rawX2)));
+  const y2 = Math.max(0, Math.min(1, Math.max(rawY1, rawY2)));
+  const w = x2 - x1;
+  const h = y2 - y1;
+  if (w < 0.02 || h < 0.02) return null;
+  if (w > 0.96 && h > 0.96) return null;
+  return [
+    Number(x1.toFixed(4)),
+    Number(y1.toFixed(4)),
+    Number(x2.toFixed(4)),
+    Number(y2.toFixed(4)),
+  ];
+}
+
+function parseBoundingBoxObj(rawObj: unknown, fallbackXyxy?: unknown): GroqBoundingBox | null {
+  if (rawObj && typeof rawObj === 'object' && !Array.isArray(rawObj)) {
+    const o = rawObj as Record<string, unknown>;
+    const rx = Number(o.x);
+    const ry = Number(o.y);
+    const rw = Number(o.width);
+    const rh = Number(o.height);
+    if ([rx, ry, rw, rh].every((n) => Number.isFinite(n))) {
+      const maxVal = Math.max(rx, ry, rx + rw, ry + rh);
+      const scale = maxVal > 1.5 && maxVal <= 1000 ? 1000 : 1;
+      const x = Math.max(0, Math.min(0.98, rx / scale));
+      const y = Math.max(0, Math.min(0.98, ry / scale));
+      const width = Math.max(0, Math.min(1 - x, rw / scale));
+      const height = Math.max(0, Math.min(1 - y, rh / scale));
+      if (width >= 0.02 && height >= 0.02 && !(width > 0.96 && height > 0.96)) {
+        return {
+          x: Number(x.toFixed(4)),
+          y: Number(y.toFixed(4)),
+          width: Number(width.toFixed(4)),
+          height: Number(height.toFixed(4)),
+        };
+      }
+    }
+  }
+  return xyxyToBoundingBox(parseNormalizedBbox(fallbackXyxy ?? rawObj));
+}
+
 function normalizeAnalysisPayload(
   raw: Record<string, unknown>,
   model: string,
@@ -322,18 +442,8 @@ function normalizeAnalysisPayload(
   batterySerial: string | null,
   analysisId: string
 ): Omit<GroqBatteryAnalysisResult, 'analyzed_at'> {
-  const rawStatus = String(raw.inspection_status || 'NEEDS_REVIEW').trim().toUpperCase();
-  let status: GroqInspectionStatus =
-    rawStatus === 'POTENTIALLY_OK' || rawStatus === 'DEFECT_SUSPECTED' || rawStatus === 'NEEDS_REVIEW'
-      ? rawStatus
-      : 'NEEDS_REVIEW';
-
   const rawQuality = String(raw.image_quality || 'GOOD').trim().toUpperCase();
   const imageQuality: GroqImageQuality = rawQuality === 'POOR' ? 'POOR' : 'GOOD';
-
-  const detectedComponents = Array.isArray(raw.detected_components)
-    ? raw.detected_components.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 25)
-    : [];
 
   const detectedDefects: GroqDetectedDefect[] = Array.isArray(raw.detected_defects)
     ? raw.detected_defects
@@ -344,39 +454,102 @@ function normalizeAnalysisPayload(
             sevRaw === 'LOW' || sevRaw === 'MEDIUM' || sevRaw === 'HIGH' || sevRaw === 'UNKNOWN'
               ? sevRaw
               : 'UNKNOWN';
+          const boxObj = parseBoundingBoxObj(d.bounding_box, d.bbox_xyxy);
           return {
             name: String(d.name || 'Suspected visual anomaly').trim().slice(0, 120),
             location: String(d.location || 'Not localized').trim().slice(0, 140),
             explanation: String(d.explanation || 'Visual anomaly observed during inspection.').trim().slice(0, 500),
             severity,
+            bounding_box: boxObj,
+            bbox_xyxy: boundingBoxToXyxy(boxObj),
           };
         })
         .slice(0, 20)
     : [];
 
+  const rawComponents = Array.isArray(raw.components) ? raw.components : [];
+  const components: GroqLocalizedComponent[] = rawComponents
+    .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object' && String(c.name || '').trim()))
+    .map((c) => {
+      const stRaw = String(c.status || 'NEEDS_REVIEW').trim().toUpperCase();
+      let cStatus: GroqComponentStatus =
+        stRaw === 'OK' || stRaw === 'DEFECT' || stRaw === 'NEEDS_REVIEW'
+          ? stRaw
+          : 'NEEDS_REVIEW';
+      const defectDesc =
+        c.defect_description !== null && c.defect_description !== undefined
+          ? String(c.defect_description).trim().slice(0, 400) || null
+          : null;
+      if (defectDesc && cStatus === 'OK') cStatus = 'DEFECT';
+      // Never mark components OK when image quality is poor
+      if (imageQuality === 'POOR' && cStatus === 'OK') cStatus = 'NEEDS_REVIEW';
+      return {
+        name: String(c.name).trim().slice(0, 100),
+        confidence: parseConfidenceValue(c.confidence),
+        status: cStatus,
+        defect_description: defectDesc,
+        bounding_box: parseBoundingBoxObj(c.bounding_box, c.bbox_xyxy),
+      };
+    })
+    .slice(0, 25);
+
+  const detectedComponents = Array.isArray(raw.detected_components)
+    ? raw.detected_components.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 25)
+    : components.map((c) => c.name);
+
+  // Merge any string-only component names that weren't returned in structured components
+  for (const name of detectedComponents) {
+    if (!components.some((c) => c.name.toLowerCase() === name.toLowerCase()) && components.length < 25) {
+      components.push({
+        name: name.slice(0, 100),
+        confidence: null,
+        status: imageQuality === 'POOR' ? 'NEEDS_REVIEW' : 'NEEDS_REVIEW',
+        defect_description: null,
+        bounding_box: null,
+      });
+    }
+  }
+
   const recommendations = Array.isArray(raw.recommendations)
     ? raw.recommendations.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 15)
     : [];
 
-  let confidence: number | null = null;
-  if (typeof raw.confidence === 'number' && Number.isFinite(raw.confidence)) {
-    if (raw.confidence >= 0 && raw.confidence <= 1) {
-      confidence = Number(raw.confidence.toFixed(4));
-    } else if (raw.confidence > 1 && raw.confidence <= 100) {
-      confidence = Number((raw.confidence / 100).toFixed(4));
-    }
-  }
+  const confidence = parseConfidenceValue(raw.confidence);
+
+  const rawStatus = String(raw.inspection_status || 'NEEDS_REVIEW').trim().toUpperCase();
+  let status: GroqInspectionStatus =
+    rawStatus === 'POTENTIALLY_OK' || rawStatus === 'DEFECT_SUSPECTED' || rawStatus === 'NEEDS_REVIEW'
+      ? rawStatus
+      : 'NEEDS_REVIEW';
+
+  const hasComponentDefect = components.some((c) => c.status === 'DEFECT');
+  const hasComponentReview = components.some((c) => c.status === 'NEEDS_REVIEW');
 
   // Enforce conservative inspection safety invariants
-  if (detectedDefects.length > 0 && status === 'POTENTIALLY_OK') {
+  if (detectedDefects.length > 0 || hasComponentDefect) {
     status = 'DEFECT_SUSPECTED';
+  } else if (imageQuality === 'POOR' || components.length === 0 || hasComponentReview) {
+    if (status === 'POTENTIALLY_OK') status = 'NEEDS_REVIEW';
   }
-  if (imageQuality === 'POOR' && status === 'POTENTIALLY_OK') {
+
+  let overallStatus: GroqComponentStatus =
+    status === 'DEFECT_SUSPECTED'
+      ? 'DEFECT'
+      : status === 'POTENTIALLY_OK'
+        ? 'OK'
+        : 'NEEDS_REVIEW';
+
+  const rawOverall = String(raw.overall_status || '').trim().toUpperCase();
+  if (rawOverall === 'DEFECT') {
+    overallStatus = 'DEFECT';
+    status = 'DEFECT_SUSPECTED';
+  } else if (rawOverall === 'NEEDS_REVIEW' && overallStatus === 'OK') {
+    overallStatus = 'NEEDS_REVIEW';
     status = 'NEEDS_REVIEW';
   }
 
-  const humanReviewRequired =
-    status !== 'POTENTIALLY_OK' || Boolean(raw.human_review_required);
+  const needsReview = overallStatus !== 'OK' || Boolean(raw.needs_review) || Boolean(raw.human_review_required);
+  const humanReviewRequired = needsReview;
 
   const summary =
     String(raw.inspection_summary || '').trim().slice(0, 1000) ||
@@ -384,10 +557,10 @@ function normalizeAnalysisPayload(
 
   const humanReviewReason =
     String(raw.human_review_reason || '').trim().slice(0, 500) ||
-    (status === 'DEFECT_SUSPECTED'
+    (overallStatus === 'DEFECT'
       ? 'Visual anomalies or defects were suspected; physical human verification is required before clearance.'
-      : status === 'NEEDS_REVIEW'
-        ? 'Image clarity or subject visibility requires a human technician to inspect the battery assembly directly.'
+      : overallStatus === 'NEEDS_REVIEW'
+        ? 'Image clarity, localization confidence, or subject visibility requires a human technician to inspect the battery assembly directly.'
         : 'Automated visual screening found no obvious defects, though standard operator verification remains advisable.');
 
   if (recommendations.length === 0) {
@@ -405,6 +578,12 @@ function normalizeAnalysisPayload(
     verified_models: verifiedModels,
     battery_serial: batterySerial,
     inspection_status: status,
+    overall_status: overallStatus,
+    needs_review: needsReview,
+    components,
+    defects: detectedDefects,
+    localization_note:
+      'VLM-assisted approximate visual localization via Groq Vision (not a calibrated YOLO/industrial object detector). Verify bounding boxes and statuses manually.',
     inspection_summary: summary,
     detected_components: detectedComponents,
     detected_defects: detectedDefects,
@@ -421,6 +600,8 @@ export async function analyzeBatteryWithGroq(params: {
   contentType: string;
   batterySerial?: string | null;
   analysisId: string;
+  stationCode?: string | null;
+  sopStepNumber?: number | null;
 }): Promise<
   | { ok: true; result: GroqBatteryAnalysisResult }
   | { ok: false; status: number; detail: string }
@@ -461,7 +642,13 @@ export async function analyzeBatteryWithGroq(params: {
 
   const base64 = params.imageBuffer.toString('base64');
   const dataUri = `data:${normalizedMime};base64,${base64}`;
-  const serialContext = params.batterySerial ? `Battery Serial / Unit ID: ${params.batterySerial}. ` : '';
+  const contextParts: string[] = [];
+  if (params.batterySerial) contextParts.push(`Battery Serial / Unit ID: ${params.batterySerial}.`);
+  if (params.stationCode) contextParts.push(`Station: ${params.stationCode}.`);
+  if (typeof params.sopStepNumber === 'number' && Number.isFinite(params.sopStepNumber) && params.sopStepNumber > 0) {
+    contextParts.push(`Assembly SOP Step: ${params.sopStepNumber}.`);
+  }
+  const serialContext = contextParts.length > 0 ? `${contextParts.join(' ')} ` : '';
 
   let lastErrorDetail = 'Groq Vision API request failed.';
   let lastStatus = 502;

@@ -161,8 +161,15 @@ function getCorsOrigins() {
     if (!raw) continue;
     for (const part of raw.split(",")) {
       const clean = part.trim().replace(/\/+$/, "");
-      if (clean && clean !== "*" && !origins.includes(clean)) {
-        origins.push(clean);
+      if (!clean || clean === "*") continue;
+      let normalized = clean.toLowerCase();
+      try {
+        normalized = new URL(clean).origin.toLowerCase();
+      } catch {
+        continue;
+      }
+      if (normalized && normalized !== "null" && !origins.includes(normalized)) {
+        origins.push(normalized);
       }
     }
   }
@@ -485,8 +492,9 @@ function verifyCsrfHeaderIfCookieAuth(req, res) {
   if (origin) {
     try {
       const originUrl = new URL(origin);
-      if (expectedHost && originUrl.host === expectedHost) return true;
-      if (getCorsOrigins().includes(origin.replace(/\/+$/, ""))) return true;
+      const normHost = expectedHost.toLowerCase();
+      if (normHost && originUrl.host.toLowerCase() === normHost) return true;
+      if (getCorsOrigins().includes(originUrl.origin.toLowerCase())) return true;
     } catch {
     }
   }
@@ -1109,6 +1117,73 @@ function validateImageUpload(raw, contentType, filename) {
   }
   return { contentType: ct, ext: ALLOWED_IMAGE_TYPES[ct] };
 }
+function readImageDimensions(raw, contentType) {
+  try {
+    if (contentType === "image/png") {
+      if (raw.length < 24 || raw.subarray(12, 16).toString("ascii") !== "IHDR") return null;
+      const width = raw.readUInt32BE(16);
+      const height = raw.readUInt32BE(20);
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    if (contentType === "image/jpeg") {
+      let offset = 2;
+      while (offset + 4 <= raw.length) {
+        if (raw[offset] !== 255) {
+          offset += 1;
+          continue;
+        }
+        while (offset < raw.length && raw[offset] === 255) offset += 1;
+        if (offset >= raw.length) break;
+        const marker = raw[offset];
+        offset += 1;
+        if (marker === 216 || marker === 217 || marker === 1 || marker >= 208 && marker <= 215) {
+          continue;
+        }
+        if (offset + 2 > raw.length) break;
+        const segLen = raw.readUInt16BE(offset);
+        if (segLen < 2 || offset + segLen > raw.length) break;
+        if (marker >= 192 && marker <= 207 && marker !== 196 && marker !== 200 && marker !== 204) {
+          if (offset + 7 > raw.length) return null;
+          const height = raw.readUInt16BE(offset + 3);
+          const width = raw.readUInt16BE(offset + 5);
+          return width > 0 && height > 0 ? { width, height } : null;
+        }
+        offset += segLen;
+      }
+      return null;
+    }
+    if (contentType === "image/webp") {
+      if (raw.length < 30) return null;
+      const chunk = raw.subarray(12, 16).toString("ascii");
+      if (chunk === "VP8X") {
+        const width = 1 + raw.readUIntLE(24, 3);
+        const height = 1 + raw.readUIntLE(27, 3);
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      if (chunk === "VP8 ") {
+        if (raw.length < 30) return null;
+        if (raw[23] !== 157 || raw[24] !== 1 || raw[25] !== 42) return null;
+        const width = raw.readUInt16LE(26) & 16383;
+        const height = raw.readUInt16LE(28) & 16383;
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      if (chunk === "VP8L") {
+        if (raw.length < 25 || raw[20] !== 47) return null;
+        const b0 = raw[21];
+        const b1 = raw[22];
+        const b2 = raw[23];
+        const b3 = raw[24];
+        const width = 1 + ((b1 & 63) << 8 | b0);
+        const height = 1 + ((b3 & 15) << 10 | b2 << 2 | (b1 & 192) >> 6);
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      return null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 function confinePath(baseDir, storageKey) {
   if (!storageKey || storageKey.includes("..") || storageKey.startsWith("/") || storageKey.includes("\\")) {
     throw new Error("Invalid storage key.");
@@ -1571,6 +1646,72 @@ function ensureSpace(doc, neededHeight) {
     doc.addPage();
   }
 }
+function readRasterDimensions(buf) {
+  try {
+    if (!buf || buf.length < 24) return null;
+    if (buf[0] === 137 && buf[1] === 80 && buf[2] === 78 && buf[3] === 71 && buf.subarray(12, 16).toString("ascii") === "IHDR") {
+      const width = buf.readUInt32BE(16);
+      const height = buf.readUInt32BE(20);
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    if (buf[0] === 255 && buf[1] === 216 && buf[2] === 255) {
+      let offset = 2;
+      while (offset + 4 <= buf.length) {
+        if (rawByte(buf, offset) !== 255) {
+          offset += 1;
+          continue;
+        }
+        while (offset < buf.length && buf[offset] === 255) offset += 1;
+        if (offset >= buf.length) break;
+        const marker = buf[offset];
+        offset += 1;
+        if (marker === 216 || marker === 217 || marker === 1 || marker >= 208 && marker <= 215) {
+          continue;
+        }
+        if (offset + 2 > buf.length) break;
+        const segLen = buf.readUInt16BE(offset);
+        if (segLen < 2 || offset + segLen > buf.length) break;
+        if (marker >= 192 && marker <= 207 && marker !== 196 && marker !== 200 && marker !== 204) {
+          if (offset + 7 > buf.length) return null;
+          const height = buf.readUInt16BE(offset + 3);
+          const width = buf.readUInt16BE(offset + 5);
+          return width > 0 && height > 0 ? { width, height } : null;
+        }
+        offset += segLen;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+function rawByte(buf, i) {
+  return buf[i] ?? 0;
+}
+function computeFittedImageRect(boxX, boxY, boxW, boxH, mediaW, mediaH) {
+  if (boxW <= 0 || boxH <= 0 || mediaW <= 0 || mediaH <= 0) {
+    return { left: boxX, top: boxY, width: Math.max(0, boxW), height: Math.max(0, boxH) };
+  }
+  const boxRatio = boxW / boxH;
+  const mediaRatio = mediaW / mediaH;
+  if (mediaRatio > boxRatio) {
+    const w2 = boxW;
+    const h2 = boxW / mediaRatio;
+    return { left: boxX, top: boxY + (boxH - h2) / 2, width: w2, height: h2 };
+  }
+  const h = boxH;
+  const w = boxH * mediaRatio;
+  return { left: boxX + (boxW - w) / 2, top: boxY, width: w, height: h };
+}
+function isLocalizedBoxCoords(box) {
+  if (!box) return false;
+  const { x, y, width, height } = box;
+  if (![x, y, width, height].every((n) => Number.isFinite(n))) return false;
+  if (width < 0.02 || height < 0.02 || width > 1 || height > 1) return false;
+  if (x < 0 || y < 0 || x >= 1 || y >= 1) return false;
+  if (width > 0.96 && height > 0.96) return false;
+  return true;
+}
 function generateGroqBatteryReportPdf(input) {
   return new Promise((resolve, reject) => {
     try {
@@ -1589,6 +1730,7 @@ function generateGroqBatteryReportPdf(input) {
       doc.on("error", (err) => reject(err));
       const pageWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
       const startX = doc.page.margins.left;
+      const componentsList = Array.isArray(input.analysis.components) ? input.analysis.components : [];
       const a = {
         ...input.analysis,
         analysis_id: safePdfText(input.analysis.analysis_id),
@@ -1596,7 +1738,15 @@ function generateGroqBatteryReportPdf(input) {
         battery_serial: input.analysis.battery_serial ? safePdfText(input.analysis.battery_serial) : null,
         inspection_summary: safePdfText(input.analysis.inspection_summary),
         human_review_reason: safePdfText(input.analysis.human_review_reason),
+        localization_note: safePdfText(
+          input.analysis.localization_note || "VLM-assisted approximate visual localization via Groq Vision (not a calibrated YOLO/industrial detector)."
+        ),
         detected_components: input.analysis.detected_components.map((c) => safePdfText(c)),
+        components: componentsList.map((c) => ({
+          ...c,
+          name: safePdfText(c.name),
+          defect_description: c.defect_description ? safePdfText(c.defect_description) : null
+        })),
         detected_defects: input.analysis.detected_defects.map((d) => ({
           ...d,
           name: safePdfText(d.name),
@@ -1605,6 +1755,7 @@ function generateGroqBatteryReportPdf(input) {
         })),
         recommendations: input.analysis.recommendations.map((r) => safePdfText(r))
       };
+      const overallCondition = a.overall_status === "OK" || a.overall_status === "DEFECT" || a.overall_status === "NEEDS_REVIEW" ? a.overall_status : a.inspection_status === "POTENTIALLY_OK" ? "OK" : a.inspection_status === "DEFECT_SUSPECTED" ? "DEFECT" : "NEEDS_REVIEW";
       doc.rect(startX, 44, pageWidth, 64).fill("#0A101D");
       doc.fillColor("#E6EDF7").font("Helvetica-Bold").fontSize(15).text("SMART BATTERY ASSEMBLY GUARDIAN", startX + 14, 56);
       doc.fillColor("#38BDF8").font("Helvetica").fontSize(9.5).text("GROQ VISION AI \u2014 BATTERY INSPECTION REPORT", startX + 14, 76);
@@ -1621,48 +1772,92 @@ function generateGroqBatteryReportPdf(input) {
         align: "right"
       });
       doc.y = 122;
-      const statusColor = a.inspection_status === "POTENTIALLY_OK" ? "#059669" : a.inspection_status === "DEFECT_SUSPECTED" ? "#DC2626" : "#D97706";
+      const statusColor = overallCondition === "OK" ? "#059669" : overallCondition === "DEFECT" ? "#DC2626" : "#D97706";
       doc.rect(startX, doc.y, pageWidth, 56).fillAndStroke("#F8FAFC", "#CBD5E1");
       const boxY = doc.y + 10;
-      doc.fillColor("#475569").font("Helvetica").fontSize(8).text("INSPECTION STATUS", startX + 12, boxY);
-      doc.fillColor(statusColor).font("Helvetica-Bold").fontSize(12).text(a.inspection_status, startX + 12, boxY + 13);
-      doc.fillColor("#475569").font("Helvetica").fontSize(8).text("IMAGE QUALITY", startX + 185, boxY);
-      doc.fillColor("#0F172A").font("Helvetica-Bold").fontSize(11).text(a.image_quality, startX + 185, boxY + 13);
-      doc.fillColor("#475569").font("Helvetica").fontSize(8).text("MODEL CONFIDENCE", startX + 290, boxY);
+      doc.fillColor("#475569").font("Helvetica").fontSize(8).text("OVERALL RESULT", startX + 12, boxY);
+      doc.fillColor(statusColor).font("Helvetica-Bold").fontSize(12.5).text(overallCondition, startX + 12, boxY + 13);
+      doc.fillColor("#475569").font("Helvetica").fontSize(8).text("IMAGE QUALITY", startX + 145, boxY);
+      doc.fillColor("#0F172A").font("Helvetica-Bold").fontSize(11).text(a.image_quality, startX + 145, boxY + 13);
+      doc.fillColor("#475569").font("Helvetica").fontSize(8).text("MODEL CONFIDENCE", startX + 250, boxY);
       doc.fillColor("#0F172A").font("Helvetica-Bold").fontSize(10.5).text(
-        a.confidence !== null ? `${(a.confidence * 100).toFixed(1)}%` : "Not provided by model",
-        startX + 290,
+        a.confidence !== null ? `${(a.confidence * 100).toFixed(1)}%` : "Not provided",
+        startX + 250,
         boxY + 14
       );
-      if (a.battery_serial) {
-        doc.fillColor("#475569").font("Helvetica").fontSize(8).text("BATTERY SERIAL", startX + 415, boxY);
-        doc.fillColor("#0F172A").font("Helvetica-Bold").fontSize(9.5).text(a.battery_serial.slice(0, 22), startX + 415, boxY + 14);
-      }
+      doc.fillColor("#475569").font("Helvetica").fontSize(8).text("BATTERY SERIAL", startX + 380, boxY);
+      doc.fillColor("#0F172A").font("Helvetica-Bold").fontSize(9.5).text((a.battery_serial || "N/A").slice(0, 22), startX + 380, boxY + 14);
       doc.y = boxY + 56;
       const reviewTitle = a.human_review_required ? "HUMAN REVIEW REQUIRED BEFORE CLEARANCE" : "HUMAN VERIFICATION ADVISORY";
       const reviewBg = a.human_review_required ? "#FEF2F2" : "#FFFBEB";
       const reviewBorder = a.human_review_required ? "#EF4444" : "#F59E0B";
       const reviewText = a.human_review_required ? "#991B1B" : "#92400E";
       const reviewReasonHeight = doc.heightOfString(a.human_review_reason, { width: pageWidth - 24 });
-      const reviewBoxHeight = Math.max(46, reviewReasonHeight + 28);
+      const reviewBoxHeight = Math.max(44, reviewReasonHeight + 26);
       doc.rect(startX, doc.y, pageWidth, reviewBoxHeight).fillAndStroke(reviewBg, reviewBorder);
       doc.fillColor(reviewText).font("Helvetica-Bold").fontSize(9.5).text(reviewTitle, startX + 12, doc.y + 8);
       doc.fillColor("#1E293B").font("Helvetica").fontSize(8.8).text(a.human_review_reason, startX + 12, doc.y + 22, { width: pageWidth - 24 });
       doc.y += reviewBoxHeight + 14;
-      if (input.imageBuffer && input.imageBuffer.length > 0) {
-        ensureSpace(doc, 220);
-        doc.fillColor("#0F172A").font("Helvetica-Bold").fontSize(10.5).text("UPLOADED BATTERY PHOTOGRAPH", startX, doc.y);
-        if (input.imageFilename) {
-          doc.fillColor("#64748B").font("Helvetica").fontSize(8.2).text(`File: ${input.imageFilename}`, startX, doc.y + 2, { width: pageWidth, align: "right" });
+      const localizedBoxes = [];
+      const seenBoxNames = /* @__PURE__ */ new Set();
+      for (const comp of a.components ?? []) {
+        seenBoxNames.add(comp.name.toLowerCase());
+        if (isLocalizedBoxCoords(comp.bounding_box)) {
+          localizedBoxes.push({
+            name: comp.name,
+            status: comp.status,
+            confidence: comp.confidence,
+            box: comp.bounding_box
+          });
         }
-        doc.y += 16;
-        const imgBoxHeight = 195;
-        doc.rect(startX, doc.y, pageWidth, imgBoxHeight).fillAndStroke("#0F172A", "#334155");
+      }
+      for (const defect of a.detected_defects) {
+        if (seenBoxNames.has(defect.name.toLowerCase())) continue;
+        const dBox = defect.bounding_box ?? (defect.bbox_xyxy && defect.bbox_xyxy.length === 4 ? {
+          x: defect.bbox_xyxy[0],
+          y: defect.bbox_xyxy[1],
+          width: defect.bbox_xyxy[2] - defect.bbox_xyxy[0],
+          height: defect.bbox_xyxy[3] - defect.bbox_xyxy[1]
+        } : null);
+        if (isLocalizedBoxCoords(dBox)) {
+          localizedBoxes.push({
+            name: defect.name,
+            status: defect.severity === "HIGH" || defect.severity === "MEDIUM" ? "DEFECT" : "NEEDS_REVIEW",
+            confidence: a.confidence,
+            box: dBox
+          });
+        }
+      }
+      if (input.imageBuffer && input.imageBuffer.length > 0) {
+        ensureSpace(doc, 224);
+        const colGap = 12;
+        const colWidth = (pageWidth - colGap) / 2;
+        const imgBoxHeight = 178;
+        const headerY = doc.y;
+        doc.fillColor("#0F172A").font("Helvetica-Bold").fontSize(9.5).text("ORIGINAL BATTERY IMAGE", startX, headerY);
+        doc.fillColor("#0F172A").font("Helvetica-Bold").fontSize(9.5).text("ANNOTATED DETECTION IMAGE", startX + colWidth + colGap, headerY);
+        if (input.imageFilename) {
+          doc.fillColor("#64748B").font("Helvetica").fontSize(7.5).text(`File: ${safePdfText(input.imageFilename)}`, startX, headerY + 1, {
+            width: pageWidth,
+            align: "right"
+          });
+        }
+        const boxTop = headerY + 14;
+        const leftX = startX;
+        const rightX = startX + colWidth + colGap;
+        doc.rect(leftX, boxTop, colWidth, imgBoxHeight).fillAndStroke("#0F172A", "#334155");
+        doc.rect(rightX, boxTop, colWidth, imgBoxHeight).fillAndStroke("#0F172A", "#334155");
         let embedded = false;
+        const pad = 6;
         if (isPdfKitNativeImage(input.imageBuffer)) {
           try {
-            doc.image(input.imageBuffer, startX + 8, doc.y + 8, {
-              fit: [pageWidth - 16, imgBoxHeight - 16],
+            doc.image(input.imageBuffer, leftX + pad, boxTop + pad, {
+              fit: [colWidth - pad * 2, imgBoxHeight - pad * 2],
+              align: "center",
+              valign: "center"
+            });
+            doc.image(input.imageBuffer, rightX + pad, boxTop + pad, {
+              fit: [colWidth - pad * 2, imgBoxHeight - pad * 2],
               align: "center",
               valign: "center"
             });
@@ -1671,15 +1866,60 @@ function generateGroqBatteryReportPdf(input) {
             embedded = false;
           }
         }
-        if (!embedded) {
-          doc.fillColor("#CBD5E1").font("Helvetica").fontSize(9).text(
-            "Uploaded image format could not be rasterized natively inside PDF stream. Use PNG or JPEG export from the dashboard.",
-            startX + 18,
-            doc.y + 84,
-            { width: pageWidth - 36, align: "center" }
-          );
+        if (embedded) {
+          const dims = readRasterDimensions(input.imageBuffer);
+          if (dims && localizedBoxes.length > 0) {
+            const fitted = computeFittedImageRect(
+              rightX + pad,
+              boxTop + pad,
+              colWidth - pad * 2,
+              imgBoxHeight - pad * 2,
+              dims.width,
+              dims.height
+            );
+            for (const item of localizedBoxes) {
+              const bx = fitted.left + item.box.x * fitted.width;
+              const by = fitted.top + item.box.y * fitted.height;
+              const bw = Math.max(4, Math.min(fitted.width - item.box.x * fitted.width, item.box.width * fitted.width));
+              const bh = Math.max(4, Math.min(fitted.height - item.box.y * fitted.height, item.box.height * fitted.height));
+              const stroke = item.status === "OK" ? "#10B981" : item.status === "DEFECT" ? "#EF4444" : "#F59E0B";
+              const tagBg = item.status === "OK" ? "#064E3B" : item.status === "DEFECT" ? "#7F1D1D" : "#78350F";
+              doc.save();
+              doc.lineWidth(1.4).strokeColor(stroke).rect(bx, by, bw, bh).stroke();
+              const confLabel = typeof item.confidence === "number" && Number.isFinite(item.confidence) ? `${(item.confidence * 100).toFixed(1)}%` : "N/A";
+              const tagText = `${item.name.slice(0, 22)} | ${confLabel} | ${item.status}`;
+              doc.font("Helvetica-Bold").fontSize(5.8);
+              const tagW = Math.min(colWidth - 8, doc.widthOfString(tagText) + 6);
+              const tagH = 9;
+              const tagY = by - tagH - 1 >= boxTop + 2 ? by - tagH - 1 : by + 1;
+              const tagX = Math.max(rightX + 2, Math.min(bx, rightX + colWidth - tagW - 2));
+              doc.rect(tagX, tagY, tagW, tagH).fill(tagBg);
+              doc.fillColor("#F8FAFC").text(tagText, tagX + 3, tagY + 2, {
+                width: tagW - 6,
+                lineBreak: false
+              });
+              doc.restore();
+            }
+          } else {
+            doc.fillColor("#94A3B8").font("Helvetica").fontSize(7.2).text(
+              localizedBoxes.length === 0 ? "No bounding boxes localized for this frame." : "Annotation coordinates unavailable for image dimensions.",
+              rightX + 8,
+              boxTop + imgBoxHeight - 13,
+              { width: colWidth - 16, align: "center" }
+            );
+          }
+        } else {
+          const fallbackMsg = "Uploaded image could not be rasterized natively inside PDF stream. Use JPEG or PNG for inline rendering.";
+          doc.fillColor("#CBD5E1").font("Helvetica").fontSize(8.2).text(fallbackMsg, leftX + 12, boxTop + 72, {
+            width: colWidth - 24,
+            align: "center"
+          });
+          doc.fillColor("#CBD5E1").font("Helvetica").fontSize(8.2).text(fallbackMsg, rightX + 12, boxTop + 72, {
+            width: colWidth - 24,
+            align: "center"
+          });
         }
-        doc.y += imgBoxHeight + 14;
+        doc.y = boxTop + imgBoxHeight + 14;
       }
       const writeSectionHeading = (title) => {
         ensureSpace(doc, 40);
@@ -1687,18 +1927,51 @@ function generateGroqBatteryReportPdf(input) {
         doc.moveTo(startX, doc.y + 14).lineTo(startX + pageWidth, doc.y + 14).stroke("#CBD5E1");
         doc.y += 20;
       };
-      writeSectionHeading("OBSERVATIONS & SUMMARY");
-      doc.fillColor("#1E293B").font("Helvetica").fontSize(9.5).text(a.inspection_summary, startX, doc.y, { width: pageWidth });
-      doc.y += 10;
-      doc.fillColor("#334155").font("Helvetica-Bold").fontSize(9).text("Detected Components:", startX, doc.y);
-      doc.y += 12;
-      if (a.detected_components.length === 0) {
-        doc.fillColor("#64748B").font("Helvetica-Oblique").fontSize(9).text("No components explicitly listed by vision model.", startX, doc.y);
-        doc.y += 14;
+      const comps = a.components ?? [];
+      const okCount = comps.filter((c) => c.status === "OK").length;
+      const defCount = comps.filter((c) => c.status === "DEFECT").length;
+      const revCount = comps.filter((c) => c.status === "NEEDS_REVIEW").length;
+      writeSectionHeading(`DETECTED COMPONENTS (${comps.length})`);
+      doc.fillColor("#334155").font("Helvetica-Bold").fontSize(8.5).text(
+        `Total Identified: ${comps.length}   |   Verified OK: ${okCount}   |   Defects: ${defCount}   |   Needs Review: ${revCount}`,
+        startX,
+        doc.y,
+        { width: pageWidth }
+      );
+      doc.y += 14;
+      if (comps.length === 0) {
+        if (a.detected_components.length === 0) {
+          doc.fillColor("#64748B").font("Helvetica-Oblique").fontSize(9).text("No components explicitly identified in this frame.", startX, doc.y);
+          doc.y += 14;
+        } else {
+          doc.fillColor("#1E293B").font("Helvetica").fontSize(9).text(a.detected_components.join(", "), startX, doc.y, { width: pageWidth });
+          doc.y += 14;
+        }
       } else {
-        doc.fillColor("#1E293B").font("Helvetica").fontSize(9).text(a.detected_components.join(", "), startX, doc.y, { width: pageWidth });
-        doc.y += 12;
+        for (const comp of comps) {
+          const descLine = comp.defect_description ? `Note: ${comp.defect_description}` : "";
+          const descH = descLine ? doc.heightOfString(descLine, { width: pageWidth - 20 }) : 0;
+          const rowH = Math.max(24, descLine ? descH + 22 : 24);
+          ensureSpace(doc, rowH + 5);
+          const stColor = comp.status === "OK" ? "#059669" : comp.status === "DEFECT" ? "#DC2626" : "#D97706";
+          const confTxt = typeof comp.confidence === "number" && Number.isFinite(comp.confidence) ? `${(comp.confidence * 100).toFixed(1)}%` : "Not provided";
+          const boxTxt = isLocalizedBoxCoords(comp.bounding_box) ? "Localized bbox" : "Unlocalized";
+          doc.rect(startX, doc.y, pageWidth, rowH).fillAndStroke("#F8FAFC", "#E2E8F0");
+          doc.fillColor("#0F172A").font("Helvetica-Bold").fontSize(9).text(comp.name, startX + 10, doc.y + 6, { width: pageWidth - 190 });
+          doc.fillColor(stColor).font("Helvetica-Bold").fontSize(8.2).text(`${comp.status}  |  Conf: ${confTxt}  |  ${boxTxt}`, startX + 10, doc.y + 6, {
+            width: pageWidth - 20,
+            align: "right"
+          });
+          if (descLine) {
+            doc.fillColor("#334155").font("Helvetica").fontSize(8.2).text(descLine, startX + 10, doc.y + 18, { width: pageWidth - 20 });
+          }
+          doc.y += rowH + 4;
+        }
+        doc.y += 4;
       }
+      writeSectionHeading("OBSERVATIONS & SUMMARY");
+      doc.fillColor("#1E293B").font("Helvetica").fontSize(9.4).text(a.inspection_summary, startX, doc.y, { width: pageWidth });
+      doc.y += 12;
       writeSectionHeading(`DETECTED DEFECTS (${a.detected_defects.length})`);
       if (a.detected_defects.length === 0) {
         doc.fillColor("#065F46").font("Helvetica").fontSize(9.2).text("No visible defects were reported in the analyzed photograph.", startX, doc.y, { width: pageWidth });
@@ -1902,26 +2175,40 @@ async function getGroqVisionServiceStatus(probeLive = true) {
 var BATTERY_INSPECTION_SYSTEM_PROMPT = `You are a meticulous quality assurance vision inspector for Smart Battery Assembly Guardian.
 Analyze ONLY what is visibly observable in the uploaded photograph.
 
-Inspect carefully for:
-1. Positive terminal damage
-2. Negative terminal damage
-3. Corrosion and rust
-4. Cracks and physical deformation
-5. Missing visible components
-6. Incorrect terminal orientation
-7. Loose or disconnected connectors
-8. Insulation damage
-9. Abnormal assembly
-10. Visible manufacturing defects
+Step 1 \u2014 Identify visible battery assembly components (ONLY those actually visible in the image):
+Examples include BMS control board, battery cell matrix / nickel busbars, positive/negative terminals, locking connectors, thermal interface strip, wiring harness, protective casing, insulation wrap, labels. Do NOT list components that are not clearly visible.
+
+Step 2 \u2014 Inspect for visible defects:
+1. Positive or negative terminal damage
+2. Terminal corrosion and rust
+3. Cracks, leakage, swelling, or physical deformation
+4. Missing visible components (never hidden/occluded ones)
+5. Incorrect terminal orientation / polarity
+6. Loose or damaged connectors / connections
+7. Visible insulation damage
+8. Abnormal assembly or manufacturing defects
 
 Strict honesty rules:
-- NEVER invent, guess, or exaggerate defects that are not clearly visible.
-- NEVER identify hidden, occluded, backlit, or internal components as missing.
-- If the image is blurry, poorly lit, obstructed, heavily cropped, or does not clearly show a battery/assembly, set "inspection_status": "NEEDS_REVIEW", set "image_quality": "POOR" (or "GOOD" if sharp but off-subject), and set "human_review_required": true.
-- Set "confidence" to null unless you can justify a meaningful calibrated confidence score (0.0 to 1.0); never invent arbitrary percentages.
+- NEVER invent, guess, or exaggerate components or defects that are not clearly visible.
+- NEVER mark an unrecognized, blurry, occluded, or ambiguous component as "OK" \u2014 use "NEEDS_REVIEW".
+- If the image is blurry, poorly lit, obstructed, heavily cropped, blank, or does not clearly show a battery/assembly: return "components": [], set "overall_status": "NEEDS_REVIEW", "inspection_status": "NEEDS_REVIEW", "image_quality": "POOR" (or "GOOD" if sharp but off-subject), "needs_review": true, and "human_review_required": true.
+- Set "confidence" to null unless you can honestly justify a value between 0.0 and 1.0; never fabricate arbitrary percentages.
+- For "bounding_box", provide normalized coordinates { "x": 0..1, "y": 0..1, "width": 0..1, "height": 0..1 } relative to the full image (origin top-left) ONLY when the region can be genuinely localized. Otherwise set "bounding_box": null. NEVER invent fake boxes or return full-frame { x: 0, y: 0, width: 1, height: 1 }.
+- Do not confuse component identification with defect detection. A component with no visible defect gets status "OK"; a component showing a visible defect gets status "DEFECT" and a concise "defect_description".
 
 Respond strictly with a single valid JSON object matching this exact schema:
 {
+  "components": [
+    {
+      "name": "visibly identified component name",
+      "confidence": null,
+      "status": "OK" | "DEFECT" | "NEEDS_REVIEW",
+      "defect_description": null,
+      "bounding_box": { "x": 0.10, "y": 0.15, "width": 0.25, "height": 0.20 }
+    }
+  ],
+  "overall_status": "OK" | "DEFECT" | "NEEDS_REVIEW",
+  "needs_review": true,
   "inspection_status": "POTENTIALLY_OK" | "DEFECT_SUSPECTED" | "NEEDS_REVIEW",
   "inspection_summary": "concise factual description of what is visible in the battery assembly photo",
   "detected_components": ["list of visually identified parts/components"],
@@ -1930,7 +2217,8 @@ Respond strictly with a single valid JSON object matching this exact schema:
       "name": "short defect label",
       "location": "where in the image (e.g. top-right positive terminal, lower casing seam, or 'Not localized')",
       "explanation": "factual visual explanation",
-      "severity": "LOW" | "MEDIUM" | "HIGH" | "UNKNOWN"
+      "severity": "LOW" | "MEDIUM" | "HIGH" | "UNKNOWN",
+      "bounding_box": { "x": 0.10, "y": 0.15, "width": 0.20, "height": 0.18 }
     }
   ],
   "recommendations": ["practical inspection / operator next steps"],
@@ -1958,40 +2246,150 @@ function extractJsonObject(rawText) {
     throw new Error("Groq vision response did not contain valid structured JSON.");
   }
 }
+function parseConfidenceValue(raw) {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return null;
+  if (raw >= 0 && raw <= 1) return Number(raw.toFixed(4));
+  if (raw > 1 && raw <= 100) return Number((raw / 100).toFixed(4));
+  return null;
+}
+function xyxyToBoundingBox(xyxy) {
+  if (!xyxy) return null;
+  const [x1, y1, x2, y2] = xyxy;
+  const width = x2 - x1;
+  const height = y2 - y1;
+  if (width < 0.02 || height < 0.02) return null;
+  if (width > 0.96 && height > 0.96) return null;
+  return {
+    x: Number(x1.toFixed(4)),
+    y: Number(y1.toFixed(4)),
+    width: Number(width.toFixed(4)),
+    height: Number(height.toFixed(4))
+  };
+}
+function boundingBoxToXyxy(box) {
+  if (!box) return null;
+  return [
+    Number(box.x.toFixed(4)),
+    Number(box.y.toFixed(4)),
+    Number(Math.min(1, box.x + box.width).toFixed(4)),
+    Number(Math.min(1, box.y + box.height).toFixed(4))
+  ];
+}
+function parseNormalizedBbox(rawBox) {
+  if (!Array.isArray(rawBox) || rawBox.length !== 4) return null;
+  const nums = rawBox.map((v) => Number(v));
+  if (nums.some((n) => !Number.isFinite(n))) return null;
+  const maxVal = Math.max(...nums);
+  const scale = maxVal > 1.5 && maxVal <= 1e3 ? 1e3 : 1;
+  const [rawX1, rawY1, rawX2, rawY2] = nums.map((n) => n / scale);
+  const x1 = Math.max(0, Math.min(1, Math.min(rawX1, rawX2)));
+  const y1 = Math.max(0, Math.min(1, Math.min(rawY1, rawY2)));
+  const x2 = Math.max(0, Math.min(1, Math.max(rawX1, rawX2)));
+  const y2 = Math.max(0, Math.min(1, Math.max(rawY1, rawY2)));
+  const w = x2 - x1;
+  const h = y2 - y1;
+  if (w < 0.02 || h < 0.02) return null;
+  if (w > 0.96 && h > 0.96) return null;
+  return [
+    Number(x1.toFixed(4)),
+    Number(y1.toFixed(4)),
+    Number(x2.toFixed(4)),
+    Number(y2.toFixed(4))
+  ];
+}
+function parseBoundingBoxObj(rawObj, fallbackXyxy) {
+  if (rawObj && typeof rawObj === "object" && !Array.isArray(rawObj)) {
+    const o = rawObj;
+    const rx = Number(o.x);
+    const ry = Number(o.y);
+    const rw = Number(o.width);
+    const rh = Number(o.height);
+    if ([rx, ry, rw, rh].every((n) => Number.isFinite(n))) {
+      const maxVal = Math.max(rx, ry, rx + rw, ry + rh);
+      const scale = maxVal > 1.5 && maxVal <= 1e3 ? 1e3 : 1;
+      const x = Math.max(0, Math.min(0.98, rx / scale));
+      const y = Math.max(0, Math.min(0.98, ry / scale));
+      const width = Math.max(0, Math.min(1 - x, rw / scale));
+      const height = Math.max(0, Math.min(1 - y, rh / scale));
+      if (width >= 0.02 && height >= 0.02 && !(width > 0.96 && height > 0.96)) {
+        return {
+          x: Number(x.toFixed(4)),
+          y: Number(y.toFixed(4)),
+          width: Number(width.toFixed(4)),
+          height: Number(height.toFixed(4))
+        };
+      }
+    }
+  }
+  return xyxyToBoundingBox(parseNormalizedBbox(fallbackXyxy ?? rawObj));
+}
 function normalizeAnalysisPayload(raw, model, verifiedModels, batterySerial, analysisId) {
-  const rawStatus = String(raw.inspection_status || "NEEDS_REVIEW").trim().toUpperCase();
-  let status = rawStatus === "POTENTIALLY_OK" || rawStatus === "DEFECT_SUSPECTED" || rawStatus === "NEEDS_REVIEW" ? rawStatus : "NEEDS_REVIEW";
   const rawQuality = String(raw.image_quality || "GOOD").trim().toUpperCase();
   const imageQuality = rawQuality === "POOR" ? "POOR" : "GOOD";
-  const detectedComponents = Array.isArray(raw.detected_components) ? raw.detected_components.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 25) : [];
   const detectedDefects = Array.isArray(raw.detected_defects) ? raw.detected_defects.filter((d) => Boolean(d && typeof d === "object")).map((d) => {
     const sevRaw = String(d.severity || "UNKNOWN").trim().toUpperCase();
     const severity = sevRaw === "LOW" || sevRaw === "MEDIUM" || sevRaw === "HIGH" || sevRaw === "UNKNOWN" ? sevRaw : "UNKNOWN";
+    const boxObj = parseBoundingBoxObj(d.bounding_box, d.bbox_xyxy);
     return {
       name: String(d.name || "Suspected visual anomaly").trim().slice(0, 120),
       location: String(d.location || "Not localized").trim().slice(0, 140),
       explanation: String(d.explanation || "Visual anomaly observed during inspection.").trim().slice(0, 500),
-      severity
+      severity,
+      bounding_box: boxObj,
+      bbox_xyxy: boundingBoxToXyxy(boxObj)
     };
   }).slice(0, 20) : [];
-  const recommendations = Array.isArray(raw.recommendations) ? raw.recommendations.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 15) : [];
-  let confidence = null;
-  if (typeof raw.confidence === "number" && Number.isFinite(raw.confidence)) {
-    if (raw.confidence >= 0 && raw.confidence <= 1) {
-      confidence = Number(raw.confidence.toFixed(4));
-    } else if (raw.confidence > 1 && raw.confidence <= 100) {
-      confidence = Number((raw.confidence / 100).toFixed(4));
+  const rawComponents = Array.isArray(raw.components) ? raw.components : [];
+  const components = rawComponents.filter((c) => Boolean(c && typeof c === "object" && String(c.name || "").trim())).map((c) => {
+    const stRaw = String(c.status || "NEEDS_REVIEW").trim().toUpperCase();
+    let cStatus = stRaw === "OK" || stRaw === "DEFECT" || stRaw === "NEEDS_REVIEW" ? stRaw : "NEEDS_REVIEW";
+    const defectDesc = c.defect_description !== null && c.defect_description !== void 0 ? String(c.defect_description).trim().slice(0, 400) || null : null;
+    if (defectDesc && cStatus === "OK") cStatus = "DEFECT";
+    if (imageQuality === "POOR" && cStatus === "OK") cStatus = "NEEDS_REVIEW";
+    return {
+      name: String(c.name).trim().slice(0, 100),
+      confidence: parseConfidenceValue(c.confidence),
+      status: cStatus,
+      defect_description: defectDesc,
+      bounding_box: parseBoundingBoxObj(c.bounding_box, c.bbox_xyxy)
+    };
+  }).slice(0, 25);
+  const detectedComponents = Array.isArray(raw.detected_components) ? raw.detected_components.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 25) : components.map((c) => c.name);
+  for (const name of detectedComponents) {
+    if (!components.some((c) => c.name.toLowerCase() === name.toLowerCase()) && components.length < 25) {
+      components.push({
+        name: name.slice(0, 100),
+        confidence: null,
+        status: imageQuality === "POOR" ? "NEEDS_REVIEW" : "NEEDS_REVIEW",
+        defect_description: null,
+        bounding_box: null
+      });
     }
   }
-  if (detectedDefects.length > 0 && status === "POTENTIALLY_OK") {
+  const recommendations = Array.isArray(raw.recommendations) ? raw.recommendations.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 15) : [];
+  const confidence = parseConfidenceValue(raw.confidence);
+  const rawStatus = String(raw.inspection_status || "NEEDS_REVIEW").trim().toUpperCase();
+  let status = rawStatus === "POTENTIALLY_OK" || rawStatus === "DEFECT_SUSPECTED" || rawStatus === "NEEDS_REVIEW" ? rawStatus : "NEEDS_REVIEW";
+  const hasComponentDefect = components.some((c) => c.status === "DEFECT");
+  const hasComponentReview = components.some((c) => c.status === "NEEDS_REVIEW");
+  if (detectedDefects.length > 0 || hasComponentDefect) {
     status = "DEFECT_SUSPECTED";
+  } else if (imageQuality === "POOR" || components.length === 0 || hasComponentReview) {
+    if (status === "POTENTIALLY_OK") status = "NEEDS_REVIEW";
   }
-  if (imageQuality === "POOR" && status === "POTENTIALLY_OK") {
+  let overallStatus = status === "DEFECT_SUSPECTED" ? "DEFECT" : status === "POTENTIALLY_OK" ? "OK" : "NEEDS_REVIEW";
+  const rawOverall = String(raw.overall_status || "").trim().toUpperCase();
+  if (rawOverall === "DEFECT") {
+    overallStatus = "DEFECT";
+    status = "DEFECT_SUSPECTED";
+  } else if (rawOverall === "NEEDS_REVIEW" && overallStatus === "OK") {
+    overallStatus = "NEEDS_REVIEW";
     status = "NEEDS_REVIEW";
   }
-  const humanReviewRequired = status !== "POTENTIALLY_OK" || Boolean(raw.human_review_required);
+  const needsReview = overallStatus !== "OK" || Boolean(raw.needs_review) || Boolean(raw.human_review_required);
+  const humanReviewRequired = needsReview;
   const summary = String(raw.inspection_summary || "").trim().slice(0, 1e3) || "Visual review completed. Refer to component observations and human review guidance.";
-  const humanReviewReason = String(raw.human_review_reason || "").trim().slice(0, 500) || (status === "DEFECT_SUSPECTED" ? "Visual anomalies or defects were suspected; physical human verification is required before clearance." : status === "NEEDS_REVIEW" ? "Image clarity or subject visibility requires a human technician to inspect the battery assembly directly." : "Automated visual screening found no obvious defects, though standard operator verification remains advisable.");
+  const humanReviewReason = String(raw.human_review_reason || "").trim().slice(0, 500) || (overallStatus === "DEFECT" ? "Visual anomalies or defects were suspected; physical human verification is required before clearance." : overallStatus === "NEEDS_REVIEW" ? "Image clarity, localization confidence, or subject visibility requires a human technician to inspect the battery assembly directly." : "Automated visual screening found no obvious defects, though standard operator verification remains advisable.");
   if (recommendations.length === 0) {
     recommendations.push(
       humanReviewRequired ? "Perform a hands-on visual and electrical check of the flagged assembly area before advancing." : "Proceed with standard station sign-off and physical polarity/torque check."
@@ -2004,6 +2402,11 @@ function normalizeAnalysisPayload(raw, model, verifiedModels, batterySerial, ana
     verified_models: verifiedModels,
     battery_serial: batterySerial,
     inspection_status: status,
+    overall_status: overallStatus,
+    needs_review: needsReview,
+    components,
+    defects: detectedDefects,
+    localization_note: "VLM-assisted approximate visual localization via Groq Vision (not a calibrated YOLO/industrial object detector). Verify bounding boxes and statuses manually.",
     inspection_summary: summary,
     detected_components: detectedComponents,
     detected_defects: detectedDefects,
@@ -2048,7 +2451,13 @@ async function analyzeBatteryWithGroq(params) {
   }
   const base64 = params.imageBuffer.toString("base64");
   const dataUri = `data:${normalizedMime};base64,${base64}`;
-  const serialContext = params.batterySerial ? `Battery Serial / Unit ID: ${params.batterySerial}. ` : "";
+  const contextParts = [];
+  if (params.batterySerial) contextParts.push(`Battery Serial / Unit ID: ${params.batterySerial}.`);
+  if (params.stationCode) contextParts.push(`Station: ${params.stationCode}.`);
+  if (typeof params.sopStepNumber === "number" && Number.isFinite(params.sopStepNumber) && params.sopStepNumber > 0) {
+    contextParts.push(`Assembly SOP Step: ${params.sopStepNumber}.`);
+  }
+  const serialContext = contextParts.length > 0 ? `${contextParts.join(" ")} ` : "";
   let lastErrorDetail = "Groq Vision API request failed.";
   let lastStatus = 502;
   for (const modelId of listing.models.slice(0, 3)) {
@@ -2242,6 +2651,8 @@ async function forwardImageToInferenceService(params) {
     imageBuffer: params.fileBuffer,
     contentType: params.mimetype,
     batterySerial: params.batterySerial || null,
+    stationCode: params.stationCode || null,
+    sopStepNumber: params.sopStepNumber ?? null,
     analysisId
   });
   if (!outcome.ok) {
@@ -2255,13 +2666,20 @@ async function forwardImageToInferenceService(params) {
   }
   const a = outcome.result;
   const overallStatus = a.inspection_status === "POTENTIALLY_OK" ? "PASS" : a.inspection_status === "DEFECT_SUSPECTED" ? "FAIL" : "HOLD";
-  const detections = a.detected_defects.map((defect, idx) => ({
-    class_id: idx,
-    class_name: defect.name,
-    confidence: typeof a.confidence === "number" ? Math.max(0, Math.min(1, a.confidence)) : 0,
-    bbox_xyxy: [0, 0, 1, 1],
-    verification_status: defect.severity === "HIGH" ? "DEFECT_HIGH" : defect.severity === "MEDIUM" ? "DEFECT_MEDIUM" : defect.severity === "LOW" ? "LOW_CONFIDENCE" : "NEEDS_REVIEW"
-  }));
+  const detections = a.detected_defects.map((defect, idx) => {
+    const localized = Array.isArray(defect.bbox_xyxy) && defect.bbox_xyxy.length === 4;
+    return {
+      class_id: idx,
+      class_name: defect.name,
+      confidence: typeof a.confidence === "number" ? Math.max(0, Math.min(1, a.confidence)) : 0,
+      bbox_xyxy: localized ? defect.bbox_xyxy : [0, 0, 1, 1],
+      is_localized: localized,
+      location: defect.location || "Not localized",
+      explanation: defect.explanation || null,
+      severity: defect.severity,
+      verification_status: defect.severity === "HIGH" ? "DEFECT_HIGH" : defect.severity === "MEDIUM" ? "DEFECT_MEDIUM" : defect.severity === "LOW" ? "LOW_CONFIDENCE" : "NEEDS_REVIEW"
+    };
+  });
   return {
     ok: true,
     data: {
@@ -2272,6 +2690,11 @@ async function forwardImageToInferenceService(params) {
       overall_status: overallStatus,
       polarity_status: `Image Quality: ${a.image_quality}`,
       orientation_summary: a.inspection_summary,
+      image_quality: a.image_quality,
+      recommendations: a.recommendations,
+      detected_components: a.detected_components,
+      human_review_required: a.human_review_required,
+      human_review_reason: a.human_review_reason,
       detections
     }
   };
@@ -2493,27 +2916,34 @@ for (const method of ["get", "post", "put", "patch", "delete", "all"]) {
   };
 }
 var allowedOrigins = getCorsOrigins();
+var isOriginAllowed = (origin, expectedHost) => {
+  const clean = origin.replace(/\/+$/, "");
+  let normalizedOrigin = clean.toLowerCase();
+  let parsedHost = "";
+  try {
+    const parsedOrigin = new URL(clean);
+    normalizedOrigin = parsedOrigin.origin.toLowerCase();
+    parsedHost = parsedOrigin.host.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (allowedOrigins.includes(normalizedOrigin)) return true;
+  if (expectedHost && parsedHost === expectedHost) return true;
+  if (!config.isProduction && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalizedOrigin)) {
+    return true;
+  }
+  if (/^https:\/\/([a-z0-9-]+\.)+run\.app$/i.test(normalizedOrigin)) {
+    return true;
+  }
+  return false;
+};
 app.use(
   cors((req, callback) => {
     const expectedHost = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
     callback(null, {
       origin: (origin, originCb) => {
         if (!origin) return originCb(null, true);
-        const clean = origin.replace(/\/+$/, "");
-        if (allowedOrigins.includes(clean)) return originCb(null, true);
-        try {
-          const parsedOrigin = new URL(clean);
-          if (expectedHost && parsedOrigin.host.toLowerCase() === expectedHost) {
-            return originCb(null, true);
-          }
-        } catch {
-        }
-        if (!config.isProduction && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(clean)) {
-          return originCb(null, true);
-        }
-        if (/^https:\/\/([a-z0-9-]+\.)+run\.app$/i.test(clean)) {
-          return originCb(null, true);
-        }
+        if (isOriginAllowed(origin, expectedHost)) return originCb(null, true);
         return originCb(null, false);
       },
       credentials: true,
@@ -2522,6 +2952,18 @@ app.use(
     });
   })
 );
+app.options("/api/*", (req, res) => {
+  const origin = req.headers.origin;
+  const expectedHost = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
+  if (origin && !isOriginAllowed(origin, expectedHost)) {
+    console.warn(`[cors] Rejected preflight from unconfigured origin: ${origin}`);
+    res.status(403).json({
+      detail: "Origin is not permitted by CORS configuration. Add this frontend URL to FRONTEND_ORIGIN or ALLOWED_ORIGINS."
+    });
+    return;
+  }
+  res.status(204).end();
+});
 app.use((_req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
@@ -2537,13 +2979,47 @@ var authBuckets = /* @__PURE__ */ new Map();
 var scanBuckets = /* @__PURE__ */ new Map();
 var authRateLimit = rateLimitMiddleware(authBuckets, config.authRateLimitPerMinute);
 var scanRateLimit = rateLimitMiddleware(scanBuckets, config.publicScanRateLimitPerMinute);
+var observedDiagnostics = {
+  database: {
+    status: getDatabaseConfigStatus().configured ? "unknown" : "unconfigured",
+    configured: getDatabaseConfigStatus().configured,
+    last_checked_at: null,
+    error: getDatabaseConfigStatus().configured ? null : "DATABASE_URL / noen_db not configured."
+  },
+  groq_vision: {
+    status: (process.env.GROQ_API_KEY || config.groqApiKey || "").trim() ? "unknown" : "unconfigured",
+    configured: Boolean((process.env.GROQ_API_KEY || config.groqApiKey || "").trim()),
+    model: null,
+    last_checked_at: null
+  }
+};
+function recordDbHealthObservation(result) {
+  observedDiagnostics.database = {
+    status: !result.database_config.configured ? "unconfigured" : result.connected ? "connected" : "disconnected",
+    configured: result.database_config.configured,
+    last_checked_at: (/* @__PURE__ */ new Date()).toISOString(),
+    error: result.connected ? null : result.error || "Database unreachable."
+  };
+}
+function recordAiHealthObservation(ai) {
+  observedDiagnostics.groq_vision = {
+    status: !ai.groq_configured ? "unconfigured" : ai.loaded ? "ready" : "error",
+    configured: Boolean(ai.groq_configured),
+    model: ai.active_model_version,
+    last_checked_at: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
 var healthHandler = (_req, res) => {
-  res.json({
+  res.status(200).json({
     status: "ok",
     service: "BattGuard Edge API (Node.js)",
     version: APP_VERSION,
     environment: config.environment,
-    timestamp: (/* @__PURE__ */ new Date()).toISOString()
+    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+    api: { status: "ok" },
+    database: observedDiagnostics.database,
+    groq_vision: observedDiagnostics.groq_vision,
+    cors_origins_configured: allowedOrigins.length
   });
 };
 app.get("/health", (req, res, next) => {
@@ -2556,13 +3032,16 @@ app.get("/health", (req, res, next) => {
 app.get("/api/health", healthHandler);
 var dbHealthHandler = async (_req, res) => {
   const result = await inspectDatabaseHealth();
+  recordDbHealthObservation(result);
   res.status(result.connected ? 200 : 503).json(result);
 };
 app.get("/health/db", dbHealthHandler);
 app.get("/api/health/db", dbHealthHandler);
 var readyHandler = async (_req, res) => {
   const dbHealth = await inspectDatabaseHealth();
+  recordDbHealthObservation(dbHealth);
   const ai = await getEffectiveAiStatus();
+  recordAiHealthObservation(ai);
   const storageWritable = checkStorageWritable();
   const details = [];
   if (!dbHealth.connected) {
@@ -4721,7 +5200,9 @@ app.post("/api/inspection/image", requireAuth, requirePermission("inspection:run
     fileBuffer: file.buffer,
     filename: file.originalname || `frame${validated.ext}`,
     mimetype: validated.contentType,
-    batterySerial
+    batterySerial,
+    stationCode,
+    sopStepNumber
   });
   if (!infRes.ok) {
     res.status(infRes.status).json({
@@ -4744,7 +5225,28 @@ app.post("/api/inspection/image", requireAuth, requirePermission("inspection:run
   });
   res.json({
     ...saved,
-    station_id: stationCode
+    station_id: stationCode,
+    image_quality: infRes.data.image_quality ?? null,
+    recommendations: infRes.data.recommendations ?? [],
+    detected_components: infRes.data.detected_components ?? [],
+    human_review_required: infRes.data.human_review_required ?? false,
+    human_review_reason: infRes.data.human_review_reason ?? null,
+    detections: infRes.data.detections.map((d) => ({
+      class_id: d.class_id,
+      class_name: d.class_name,
+      confidence: d.confidence,
+      bbox_xyxy: d.bbox_xyxy,
+      is_localized: Boolean(d.is_localized),
+      location: d.location ?? null,
+      explanation: d.explanation ?? null,
+      severity: d.severity ?? null,
+      expected_position: null,
+      detected_position: d.location ?? null,
+      orientation_deg: d.orientation_deg ?? null,
+      expected_angle_deg: d.expected_angle_deg ?? null,
+      angle_error_deg: d.angle_error_deg ?? null,
+      verification_status: d.verification_status
+    }))
   });
 });
 app.post("/api/inspection/start", requireAuth, async (req, res) => {
@@ -5115,8 +5617,22 @@ async function persistUserGroqInspectionAndReport(pool, params) {
         createdAt.toISOString()
       ]
     );
-    for (let idx = 0; idx < analysis.detected_defects.length; idx++) {
-      const defect = analysis.detected_defects[idx];
+    const components = Array.isArray(analysis.components) ? analysis.components : [];
+    const seenNames = /* @__PURE__ */ new Set();
+    let detIdx = 0;
+    for (const comp of components) {
+      const box = comp.bounding_box;
+      const hasValidBox = box && Number.isFinite(box.x) && Number.isFinite(box.y) && Number.isFinite(box.width) && Number.isFinite(box.height) && box.width >= 0.02 && box.height >= 0.02 && !(box.width > 0.96 && box.height > 0.96);
+      const xyxy = hasValidBox ? [
+        Number(Math.max(0, Math.min(1, box.x)).toFixed(4)),
+        Number(Math.max(0, Math.min(1, box.y)).toFixed(4)),
+        Number(Math.max(0, Math.min(1, box.x + box.width)).toFixed(4)),
+        Number(Math.max(0, Math.min(1, box.y + box.height)).toFixed(4))
+      ] : [0, 0, 1, 1];
+      const safeName = (comp.name || "Component").slice(0, 80);
+      seenNames.add(safeName.toLowerCase());
+      const desc = (comp.defect_description || (hasValidBox ? "Localized region" : "Not localized")).slice(0, 80);
+      const conf = typeof comp.confidence === "number" && Number.isFinite(comp.confidence) ? Math.max(0, Math.min(1, comp.confidence)) : 0;
       await client.query(
         `INSERT INTO detections (
            id, inspection_id, class_id, class_name, confidence, bbox_xyxy,
@@ -5125,12 +5641,41 @@ async function persistUserGroqInspectionAndReport(pool, params) {
         [
           crypto7.randomUUID(),
           inspectionId,
-          idx,
-          defect.name.slice(0, 80),
-          analysis.confidence ?? 0,
-          JSON.stringify([0, 0, 1, 1]),
-          defect.location.slice(0, 80),
-          defect.location.slice(0, 80),
+          detIdx++,
+          safeName,
+          conf,
+          JSON.stringify(xyxy),
+          hasValidBox ? "VLM bbox" : "Unlocalized",
+          desc,
+          comp.status
+        ]
+      );
+    }
+    for (const defect of analysis.detected_defects) {
+      const safeDefectName = (defect.name || "Defect").slice(0, 80);
+      if (seenNames.has(safeDefectName.toLowerCase())) continue;
+      const box = defect.bounding_box;
+      const xyxyFromDefect = Array.isArray(defect.bbox_xyxy) && defect.bbox_xyxy.length === 4 && defect.bbox_xyxy.every((n) => Number.isFinite(n)) ? defect.bbox_xyxy : box && Number.isFinite(box.x) && Number.isFinite(box.y) && Number.isFinite(box.width) && Number.isFinite(box.height) ? [box.x, box.y, box.x + box.width, box.y + box.height] : [0, 0, 1, 1];
+      const clamped = [
+        Number(Math.max(0, Math.min(1, xyxyFromDefect[0])).toFixed(4)),
+        Number(Math.max(0, Math.min(1, xyxyFromDefect[1])).toFixed(4)),
+        Number(Math.max(0, Math.min(1, xyxyFromDefect[2])).toFixed(4)),
+        Number(Math.max(0, Math.min(1, xyxyFromDefect[3])).toFixed(4))
+      ];
+      await client.query(
+        `INSERT INTO detections (
+           id, inspection_id, class_id, class_name, confidence, bbox_xyxy,
+           expected_position, detected_position, verification_status
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [
+          crypto7.randomUUID(),
+          inspectionId,
+          detIdx++,
+          safeDefectName,
+          typeof analysis.confidence === "number" && Number.isFinite(analysis.confidence) ? Math.max(0, Math.min(1, analysis.confidence)) : 0,
+          JSON.stringify(clamped),
+          (defect.location || "Defect").slice(0, 80),
+          (defect.explanation || defect.location || "Defect suspected").slice(0, 80),
           defect.severity
         ]
       );
@@ -5147,7 +5692,7 @@ async function persistUserGroqInspectionAndReport(pool, params) {
         analysis.model.slice(0, 48),
         inspectionId,
         mappedStatus,
-        analysis.detected_defects.length,
+        detIdx,
         analysis.confidence,
         inferenceMs,
         analysis.human_review_required ? analysis.human_review_reason.slice(0, 300) : null
@@ -5209,6 +5754,19 @@ app.post("/api/ai/analyze-battery", scanRateLimit, upload.single("file"), async 
     validated = validateImageUpload(file.buffer, file.mimetype, file.originalname);
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : "Invalid image file." });
+    return;
+  }
+  const dims = readImageDimensions(file.buffer, validated.contentType);
+  if (!dims) {
+    res.status(400).json({
+      detail: "Unable to read image dimensions. The image file may be corrupted or truncated."
+    });
+    return;
+  }
+  if (dims.width < 32 || dims.height < 32) {
+    res.status(400).json({
+      detail: `Image dimensions (${dims.width}\xD7${dims.height}px) are too small. Minimum required size is 32\xD732 pixels.`
+    });
     return;
   }
   const batterySerial = String(req.body?.battery_serial || "").trim().slice(0, 80) || null;
@@ -5307,6 +5865,20 @@ app.post("/api/ai/report-pdf", scanRateLimit, upload.single("file"), async (req,
       return;
     }
     const status = obj.inspection_status === "POTENTIALLY_OK" || obj.inspection_status === "DEFECT_SUSPECTED" || obj.inspection_status === "NEEDS_REVIEW" ? obj.inspection_status : "NEEDS_REVIEW";
+    const mappedDefects = Array.isArray(obj.detected_defects) ? obj.detected_defects.filter((d) => d && typeof d === "object").slice(0, 25).map((d) => ({
+      name: String(d.name || "Visual anomaly").slice(0, 120),
+      location: String(d.location || "Not localized").slice(0, 140),
+      explanation: String(d.explanation || "").slice(0, 600),
+      severity: d.severity === "LOW" || d.severity === "MEDIUM" || d.severity === "HIGH" || d.severity === "UNKNOWN" ? d.severity : "UNKNOWN",
+      bounding_box: d.bounding_box && typeof d.bounding_box === "object" && Number.isFinite(d.bounding_box.x) && Number.isFinite(d.bounding_box.y) && Number.isFinite(d.bounding_box.width) && Number.isFinite(d.bounding_box.height) ? {
+        x: d.bounding_box.x,
+        y: d.bounding_box.y,
+        width: d.bounding_box.width,
+        height: d.bounding_box.height
+      } : null,
+      bbox_xyxy: Array.isArray(d.bbox_xyxy) && d.bbox_xyxy.length === 4 && d.bbox_xyxy.every((n) => typeof n === "number" && Number.isFinite(n)) ? d.bbox_xyxy : null
+    })) : [];
+    const mappedOverall = obj.overall_status === "OK" || obj.overall_status === "DEFECT" || obj.overall_status === "NEEDS_REVIEW" ? obj.overall_status : status === "POTENTIALLY_OK" ? "OK" : status === "DEFECT_SUSPECTED" ? "DEFECT" : "NEEDS_REVIEW";
     parsed = {
       analysis_id: String(obj.analysis_id || `GVA-${crypto7.randomBytes(4).toString("hex").toUpperCase()}`).slice(0, 64),
       provider: "groq",
@@ -5315,14 +5887,27 @@ app.post("/api/ai/report-pdf", scanRateLimit, upload.single("file"), async (req,
       analyzed_at: String(obj.analyzed_at || (/* @__PURE__ */ new Date()).toISOString()),
       battery_serial: obj.battery_serial ? String(obj.battery_serial).slice(0, 80) : null,
       inspection_status: status,
+      overall_status: mappedOverall,
+      needs_review: Boolean(obj.needs_review ?? (mappedOverall === "NEEDS_REVIEW" || obj.human_review_required)),
+      components: Array.isArray(obj.components) ? obj.components.filter((c) => c && typeof c === "object").slice(0, 30).map((c) => ({
+        name: String(c.name || "Component").slice(0, 120),
+        confidence: typeof c.confidence === "number" && Number.isFinite(c.confidence) ? Math.max(0, Math.min(1, c.confidence)) : null,
+        status: c.status === "OK" || c.status === "DEFECT" || c.status === "NEEDS_REVIEW" ? c.status : "NEEDS_REVIEW",
+        defect_description: c.defect_description ? String(c.defect_description).slice(0, 400) : null,
+        bounding_box: c.bounding_box && typeof c.bounding_box === "object" && Number.isFinite(c.bounding_box.x) && Number.isFinite(c.bounding_box.y) && Number.isFinite(c.bounding_box.width) && Number.isFinite(c.bounding_box.height) ? {
+          x: c.bounding_box.x,
+          y: c.bounding_box.y,
+          width: c.bounding_box.width,
+          height: c.bounding_box.height
+        } : null
+      })) : [],
+      defects: mappedDefects,
+      localization_note: String(
+        obj.localization_note || "Approximate VLM-assisted localization from Groq Vision \u2014 not a calibrated object detector."
+      ).slice(0, 400),
       inspection_summary: String(obj.inspection_summary || "").slice(0, 1500),
       detected_components: Array.isArray(obj.detected_components) ? obj.detected_components.map((x) => String(x).slice(0, 120)).slice(0, 30) : [],
-      detected_defects: Array.isArray(obj.detected_defects) ? obj.detected_defects.filter((d) => d && typeof d === "object").slice(0, 25).map((d) => ({
-        name: String(d.name || "Visual anomaly").slice(0, 120),
-        location: String(d.location || "Not localized").slice(0, 140),
-        explanation: String(d.explanation || "").slice(0, 600),
-        severity: d.severity === "LOW" || d.severity === "MEDIUM" || d.severity === "HIGH" || d.severity === "UNKNOWN" ? d.severity : "UNKNOWN"
-      })) : [],
+      detected_defects: mappedDefects,
       recommendations: Array.isArray(obj.recommendations) ? obj.recommendations.map((x) => String(x).slice(0, 300)).slice(0, 20) : [],
       confidence: typeof obj.confidence === "number" && Number.isFinite(obj.confidence) ? obj.confidence : null,
       image_quality: obj.image_quality === "POOR" ? "POOR" : "GOOD",
@@ -5404,25 +5989,18 @@ app.use((err, req, res, next) => {
   }
   res.status(500).send("Internal Server Error");
 });
+var serverBooted = false;
 async function startServer() {
+  if (serverBooted) {
+    console.warn("[battguard] startServer() ignored because HTTP server is already booting/running.");
+    return;
+  }
+  serverBooted = true;
   ensureStorageDirs();
   const cfgStatus = getDatabaseConfigStatus();
   console.log(
     `[battguard] Booting Node.js API (${APP_VERSION}) \xB7 noen_db=${cfgStatus.secret_presence.noen_db} \xB7 DATABASE_URL=${cfgStatus.secret_presence.DATABASE_URL}`
   );
-  if (cfgStatus.configured) {
-    const schemaRes = await ensureSchema();
-    if (schemaRes.ok) {
-      const dbHealth = await inspectDatabaseHealth();
-      console.log(
-        `[battguard] Neon PostgreSQL SELECT 1 OK \xB7 tables=${dbHealth.total_tables} \xB7 ssl=${dbHealth.database_config.ssl_enforced} \xB7 source=${dbHealth.database_config.source_env}`
-      );
-    } else {
-      console.warn(`[battguard] Startup DB warning: ${schemaRes.error}`);
-    }
-  } else {
-    console.warn("[battguard] No database secret configured (noen_db / DATABASE_URL are MISSING in process env).");
-  }
   const cleanupTimer = setInterval(() => {
     try {
       cleanupExpiredGuestFiles();
@@ -5433,7 +6011,7 @@ async function startServer() {
   cleanupTimer.unref();
   const envValidation = validateEnvironmentConfig();
   console.log(
-    `[battguard] Env validation: valid=${envValidation.valid} \xB7 db=${envValidation.configuredFeatures.database} \xB7 groq=${envValidation.configuredFeatures.groqVision} \xB7 persistent_jwt=${envValidation.configuredFeatures.persistentJwtSecret}`
+    `[battguard] Env validation: valid=${envValidation.valid} \xB7 db=${envValidation.configuredFeatures.database} \xB7 groq=${envValidation.configuredFeatures.groqVision} \xB7 persistent_jwt=${envValidation.configuredFeatures.persistentJwtSecret} \xB7 cors_origins=${allowedOrigins.length}`
   );
   if (envValidation.missingRequired.length > 0) {
     console.warn(`[battguard] Missing required env vars: ${envValidation.missingRequired.join(", ")}`);
@@ -5466,8 +6044,49 @@ async function startServer() {
   const httpServer = app.listen(config.port, "0.0.0.0", () => {
     console.log(`[battguard] Listening on http://0.0.0.0:${config.port}`);
   });
+  httpServer.on("error", (err) => {
+    console.error(`[battguard] HTTP server bind error on port ${config.port}: ${err.code || err.message}`);
+    process.exit(1);
+  });
   httpServer.requestTimeout = 9e4;
   httpServer.headersTimeout = 95e3;
+  void (async () => {
+    if (cfgStatus.configured) {
+      observedDiagnostics.database = {
+        ...observedDiagnostics.database,
+        status: "initializing"
+      };
+      try {
+        const schemaRes = await ensureSchema();
+        const dbHealth = await inspectDatabaseHealth();
+        recordDbHealthObservation(dbHealth);
+        if (schemaRes.ok && dbHealth.connected) {
+          console.log(
+            `[battguard] Neon PostgreSQL SELECT 1 OK \xB7 tables=${dbHealth.total_tables} \xB7 ssl=${dbHealth.database_config.ssl_enforced} \xB7 source=${dbHealth.database_config.source_env}`
+          );
+        } else {
+          console.warn(`[battguard] Startup DB warning: ${schemaRes.error || dbHealth.error || "Database unreachable"}`);
+        }
+      } catch (err) {
+        observedDiagnostics.database = {
+          status: "disconnected",
+          configured: true,
+          last_checked_at: (/* @__PURE__ */ new Date()).toISOString(),
+          error: err instanceof Error ? err.message : "Database initialization failed."
+        };
+        console.warn("[battguard] Startup DB init error:", err instanceof Error ? err.message : err);
+      }
+    } else {
+      console.warn("[battguard] No database secret configured (noen_db / DATABASE_URL are MISSING in process env).");
+    }
+    try {
+      const effectiveAi = await getEffectiveAiStatus();
+      recordAiHealthObservation(effectiveAi);
+      console.log(`[battguard] Groq Vision check: ${effectiveAi.label}`);
+    } catch (err) {
+      console.warn("[battguard] Startup Groq Vision probe error:", err instanceof Error ? err.message : err);
+    }
+  })();
   let shuttingDown = false;
   const gracefulShutdown = (signal) => {
     if (shuttingDown) return;

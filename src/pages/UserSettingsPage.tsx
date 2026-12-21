@@ -2,10 +2,12 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle2, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { api, parseApiError } from '../services/api';
 
 export const UserSettingsPage: React.FC = () => {
   const { user, logout, refreshUserProfile } = useAuth();
+  const { pushToast } = useToast();
   const navigate = useNavigate();
   const [mfaSetup, setMfaSetup] = useState<{ secret: string; otpauth_uri: string } | null>(null);
   const [code, setCode] = useState('');
@@ -21,7 +23,9 @@ export const UserSettingsPage: React.FC = () => {
       const res = await api.mfaSetup();
       setMfaSetup(res);
     } catch (err) {
-      setError(parseApiError(err).message);
+      const msg = parseApiError(err).message;
+      setError(msg);
+      pushToast({ title: 'MFA setup failed', tone: 'error', description: msg });
     } finally {
       setBusy(false);
     }
@@ -36,9 +40,12 @@ export const UserSettingsPage: React.FC = () => {
       setMfaSetup(null);
       setCode('');
       setMessage('Two-factor authentication is enabled.');
+      pushToast({ title: 'Two-factor authentication enabled', tone: 'success' });
       await refreshUserProfile();
     } catch (err) {
-      setError(parseApiError(err).message);
+      const msg = parseApiError(err).message;
+      setError(msg);
+      pushToast({ title: 'Invalid authenticator code', tone: 'error', description: msg });
     } finally {
       setBusy(false);
     }

@@ -46,6 +46,7 @@ import {
   deletePrivateUserPhoto,
   getGuestStorageStatus,
   readGuestTempPhoto,
+  readImageDimensions,
   readPrivateReportPdf,
   readPrivateUserPhoto,
   saveGuestTempPhoto,
@@ -328,6 +329,31 @@ for (const method of ['get', 'post', 'put', 'patch', 'delete', 'all'] as const) 
 }
 
 const allowedOrigins = getCorsOrigins();
+const isOriginAllowed = (origin: string, expectedHost: string): boolean => {
+  const clean = origin.replace(/\/+$/, '');
+  let normalizedOrigin = clean.toLowerCase();
+  let parsedHost = '';
+  try {
+    const parsedOrigin = new URL(clean);
+    normalizedOrigin = parsedOrigin.origin.toLowerCase();
+    parsedHost = parsedOrigin.host.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (allowedOrigins.includes(normalizedOrigin)) return true;
+  // Allow same-origin browser requests (e.g. single-service Render deploys)
+  if (expectedHost && parsedHost === expectedHost) return true;
+  // Allow localhost dev origins when not in production
+  if (!config.isProduction && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalizedOrigin)) {
+    return true;
+  }
+  // Allow AI Studio preview origins (*.run.app including multi-label regions like .asia-southeast1.run.app)
+  if (/^https:\/\/([a-z0-9-]+\.)+run\.app$/i.test(normalizedOrigin)) {
+    return true;
+  }
+  return false;
+};
+
 app.use(
   cors((req, callback) => {
     const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
@@ -338,25 +364,7 @@ app.use(
       origin: (origin, originCb) => {
         // Allow same-origin / server-to-server requests with no Origin header
         if (!origin) return originCb(null, true);
-        const clean = origin.replace(/\/+$/, '');
-        if (allowedOrigins.includes(clean)) return originCb(null, true);
-        // Allow same-origin browser POST/PUT/DELETE requests (e.g. single-service Render deploys)
-        try {
-          const parsedOrigin = new URL(clean);
-          if (expectedHost && parsedOrigin.host.toLowerCase() === expectedHost) {
-            return originCb(null, true);
-          }
-        } catch {
-          // ignore malformed Origin header
-        }
-        // Allow localhost dev origins when not in production
-        if (!config.isProduction && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(clean)) {
-          return originCb(null, true);
-        }
-        // Allow AI Studio preview origins (*.run.app including multi-label regions like .asia-southeast1.run.app)
-        if (/^https:\/\/([a-z0-9-]+\.)+run\.app$/i.test(clean)) {
-          return originCb(null, true);
-        }
+        if (isOriginAllowed(origin, expectedHost)) return originCb(null, true);
         return originCb(null, false);
       },
       credentials: true,
@@ -365,6 +373,23 @@ app.use(
     });
   })
 );
+
+// Reject unapproved cross-origin preflights explicitly with 403 instead of falling through to 404
+app.options('/api/*', (req: Request, res: Response) => {
+  const origin = req.headers.origin;
+  const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (origin && !isOriginAllowed(origin, expectedHost)) {
+    console.warn(`[cors] Rejected preflight from unconfigured origin: ${origin}`);
+    res.status(403).json({
+      detail: 'Origin is not permitted by CORS configuration. Add this frontend URL to FRONTEND_ORIGIN or ALLOWED_ORIGINS.',
+    });
+    return;
+  }
+  res.status(204).end();
+});
 
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -389,13 +414,64 @@ const scanRateLimit = rateLimitMiddleware(scanBuckets, config.publicScanRateLimi
 // HEALTH, READINESS, SYSTEM STATUS & WORKERS
 // =========================================================================
 
+// Track independent, genuinely observed status for /api/health (never assumes DB/AI are healthy)
+const observedDiagnostics: {
+  database: {
+    status: 'connected' | 'disconnected' | 'initializing' | 'unconfigured' | 'unknown';
+    configured: boolean;
+    last_checked_at: string | null;
+    error: string | null;
+  };
+  groq_vision: {
+    status: 'ready' | 'error' | 'unconfigured' | 'unknown';
+    configured: boolean;
+    model: string | null;
+    last_checked_at: string | null;
+  };
+} = {
+  database: {
+    status: getDatabaseConfigStatus().configured ? 'unknown' : 'unconfigured',
+    configured: getDatabaseConfigStatus().configured,
+    last_checked_at: null,
+    error: getDatabaseConfigStatus().configured ? null : 'DATABASE_URL / noen_db not configured.',
+  },
+  groq_vision: {
+    status: (process.env.GROQ_API_KEY || config.groqApiKey || '').trim() ? 'unknown' : 'unconfigured',
+    configured: Boolean((process.env.GROQ_API_KEY || config.groqApiKey || '').trim()),
+    model: null,
+    last_checked_at: null,
+  },
+};
+
+function recordDbHealthObservation(result: { connected: boolean; error: string | null; database_config: { configured: boolean } }) {
+  observedDiagnostics.database = {
+    status: !result.database_config.configured ? 'unconfigured' : result.connected ? 'connected' : 'disconnected',
+    configured: result.database_config.configured,
+    last_checked_at: new Date().toISOString(),
+    error: result.connected ? null : result.error || 'Database unreachable.',
+  };
+}
+
+function recordAiHealthObservation(ai: { status: string; loaded: boolean; groq_configured?: boolean; active_model_version: string | null }) {
+  observedDiagnostics.groq_vision = {
+    status: !ai.groq_configured ? 'unconfigured' : ai.loaded ? 'ready' : 'error',
+    configured: Boolean(ai.groq_configured),
+    model: ai.active_model_version,
+    last_checked_at: new Date().toISOString(),
+  };
+}
+
 const healthHandler = (_req: Request, res: Response) => {
-  res.json({
+  res.status(200).json({
     status: 'ok',
     service: 'BattGuard Edge API (Node.js)',
     version: APP_VERSION,
     environment: config.environment,
     timestamp: new Date().toISOString(),
+    api: { status: 'ok' },
+    database: observedDiagnostics.database,
+    groq_vision: observedDiagnostics.groq_vision,
+    cors_origins_configured: allowedOrigins.length,
   });
 };
 
@@ -410,6 +486,7 @@ app.get('/api/health', healthHandler);
 
 const dbHealthHandler = async (_req: Request, res: Response) => {
   const result = await inspectDatabaseHealth();
+  recordDbHealthObservation(result);
   res.status(result.connected ? 200 : 503).json(result);
 };
 
@@ -418,7 +495,9 @@ app.get('/api/health/db', dbHealthHandler);
 
 const readyHandler = async (_req: Request, res: Response) => {
   const dbHealth = await inspectDatabaseHealth();
+  recordDbHealthObservation(dbHealth);
   const ai = await getEffectiveAiStatus();
+  recordAiHealthObservation(ai);
   const storageWritable = checkStorageWritable();
   const details: string[] = [];
 
@@ -1483,11 +1562,13 @@ app.get('/api/user/dashboard', requireAuth, async (req: AuthedRequest, res: Resp
     total: string;
     passed: string;
     failed: string;
+    hold: string;
   }>(
     `SELECT
        COUNT(*)::text AS total,
        COUNT(*) FILTER (WHERE overall_status = 'PASS')::text AS passed,
-       COUNT(*) FILTER (WHERE overall_status = 'FAIL')::text AS failed
+       COUNT(*) FILTER (WHERE overall_status = 'FAIL')::text AS failed,
+       COUNT(*) FILTER (WHERE overall_status NOT IN ('PASS', 'FAIL'))::text AS hold
      FROM inspections
      WHERE owner_user_id = $1`,
     [uid]
@@ -1501,11 +1582,15 @@ app.get('/api/user/dashboard', requireAuth, async (req: AuthedRequest, res: Resp
     [uid]
   );
   const recentRes = await pool.query(
-    `SELECT id, battery_serial, overall_status, model_version_name AS model_version, inference_ms, created_at
-     FROM inspections
-     WHERE owner_user_id = $1
-     ORDER BY created_at DESC
-     LIMIT 10`,
+    `SELECT i.id, i.battery_serial, i.photo_id, i.overall_status, i.model_version_name AS model_version, i.inference_ms, i.created_at,
+       (SELECT COUNT(*)::int FROM detections d WHERE d.inspection_id = i.id) AS detections_count,
+       (SELECT COUNT(*)::int FROM detections d WHERE d.inspection_id = i.id AND d.verification_status IN ('DEFECT', 'DEFECT_HIGH', 'DEFECT_MEDIUM', 'HIGH', 'MEDIUM', 'INCORRECT_ORIENTATION', 'MISSING_COMPONENT', 'OUT_OF_ZONE')) AS defect_count,
+       (SELECT AVG(d.confidence) FILTER (WHERE d.confidence > 0) FROM detections d WHERE d.inspection_id = i.id) AS avg_confidence,
+       (SELECT CASE WHEN p.original_filename LIKE 'live-frame-%' THEN 'Live Scan' ELSE 'Upload & Scan' END FROM uploaded_photos p WHERE p.id = i.photo_id LIMIT 1) AS source_mode
+     FROM inspections i
+     WHERE i.owner_user_id = $1
+     ORDER BY i.created_at DESC
+     LIMIT 12`,
     [uid]
   );
 
@@ -1531,15 +1616,21 @@ app.get('/api/user/dashboard', requireAuth, async (req: AuthedRequest, res: Resp
     total_scans: Number(statsRes.rows[0]?.total || 0),
     successful_inspections: Number(statsRes.rows[0]?.passed || 0),
     failed_inspections: Number(statsRes.rows[0]?.failed || 0),
+    hold_inspections: Number(statsRes.rows[0]?.hold || 0),
     photos_count: Number(photoRes.rows[0]?.cnt || 0),
     reports_count: Number(repRes.rows[0]?.cnt || 0),
     trends: [...trendMap.values()],
     recent_scans: recentRes.rows.map((r) => ({
       id: r.id,
       battery_serial: r.battery_serial,
+      photo_id: r.photo_id ?? null,
       overall_status: r.overall_status,
       model_version: r.model_version,
       inference_ms: Number(r.inference_ms || 0),
+      detections_count: Number(r.detections_count || 0),
+      defect_count: Number(r.defect_count || 0),
+      avg_confidence: r.avg_confidence !== null && r.avg_confidence !== undefined ? Number(r.avg_confidence) : null,
+      source_mode: r.source_mode ?? null,
       created_at: new Date(String(r.created_at)).toISOString(),
     })),
   });
@@ -1703,7 +1794,10 @@ app.get('/api/user/inspections', requireAuth, async (req: AuthedRequest, res: Re
   const itemsRes = await req.db!.query(
     `SELECT i.*,
        (SELECT r.id FROM reports r WHERE r.inspection_id = i.id AND r.owner_user_id = i.owner_user_id LIMIT 1) AS report_id,
-       (SELECT COUNT(*)::int FROM detections d WHERE d.inspection_id = i.id) AS detections_count
+       (SELECT COUNT(*)::int FROM detections d WHERE d.inspection_id = i.id) AS detections_count,
+       (SELECT COUNT(*)::int FROM detections d WHERE d.inspection_id = i.id AND d.verification_status IN ('DEFECT', 'DEFECT_HIGH', 'DEFECT_MEDIUM', 'HIGH', 'MEDIUM', 'INCORRECT_ORIENTATION', 'MISSING_COMPONENT', 'OUT_OF_ZONE')) AS defect_count,
+       (SELECT AVG(d.confidence) FILTER (WHERE d.confidence > 0) FROM detections d WHERE d.inspection_id = i.id) AS avg_confidence,
+       (SELECT CASE WHEN p.original_filename LIKE 'live-frame-%' THEN 'Live Scan' ELSE 'Upload & Scan' END FROM uploaded_photos p WHERE p.id = i.photo_id LIMIT 1) AS source_mode
      FROM inspections i
      ${where}
      ORDER BY i.created_at DESC
@@ -1723,6 +1817,9 @@ app.get('/api/user/inspections', requireAuth, async (req: AuthedRequest, res: Re
       orientation_summary: r.orientation_summary,
       inference_ms: Number(r.inference_ms || 0),
       detections_count: Number(r.detections_count || 0),
+      defect_count: Number(r.defect_count || 0),
+      avg_confidence: r.avg_confidence !== null && r.avg_confidence !== undefined ? Number(r.avg_confidence) : null,
+      source_mode: r.source_mode ?? null,
       created_at: new Date(String(r.created_at)).toISOString(),
     })),
     total: Number(totalRes.rows[0]?.cnt || 0),
@@ -1734,7 +1831,8 @@ app.get('/api/user/inspections', requireAuth, async (req: AuthedRequest, res: Re
 app.get('/api/user/inspections/:id', requireAuth, async (req: AuthedRequest, res: Response) => {
   const rowRes = await req.db!.query(
     `SELECT i.*,
-       (SELECT r.id FROM reports r WHERE r.inspection_id = i.id AND r.owner_user_id = i.owner_user_id LIMIT 1) AS report_id
+       (SELECT r.id FROM reports r WHERE r.inspection_id = i.id AND r.owner_user_id = i.owner_user_id LIMIT 1) AS report_id,
+       (SELECT CASE WHEN p.original_filename LIKE 'live-frame-%' THEN 'Live Scan' ELSE 'Upload & Scan' END FROM uploaded_photos p WHERE p.id = i.photo_id LIMIT 1) AS source_mode
      FROM inspections i
      WHERE i.id = $1 AND i.owner_user_id = $2
      LIMIT 1`,
@@ -1746,6 +1844,16 @@ app.get('/api/user/inspections/:id', requireAuth, async (req: AuthedRequest, res
     return;
   }
   const dets = await req.db!.query('SELECT * FROM detections WHERE inspection_id = $1', [row.id]);
+  const confVals = dets.rows
+    .map((d) => Number(d.confidence))
+    .filter((c) => Number.isFinite(c) && c > 0);
+  const avgConfidence = confVals.length > 0 ? confVals.reduce((a, b) => a + b, 0) / confVals.length : null;
+  const defectCount = dets.rows.filter((d) =>
+    ['DEFECT', 'DEFECT_HIGH', 'DEFECT_MEDIUM', 'HIGH', 'MEDIUM', 'INCORRECT_ORIENTATION', 'MISSING_COMPONENT', 'OUT_OF_ZONE'].includes(
+      String(d.verification_status || '')
+    )
+  ).length;
+
   res.json({
     id: row.id,
     battery_serial: row.battery_serial,
@@ -1757,6 +1865,9 @@ app.get('/api/user/inspections/:id', requireAuth, async (req: AuthedRequest, res
     orientation_summary: row.orientation_summary,
     inference_ms: Number(row.inference_ms || 0),
     detections_count: dets.rows.length,
+    defect_count: defectCount,
+    avg_confidence: avgConfidence,
+    source_mode: row.source_mode ?? null,
     detections: dets.rows,
     created_at: new Date(String(row.created_at)).toISOString(),
   });
@@ -1930,13 +2041,20 @@ app.post('/api/user/battery-health', requireAuth, async (req: AuthedRequest, res
 
 app.get('/api/user/reports', requireAuth, async (req: AuthedRequest, res: Response) => {
   const rows = await req.db!.query(
-    `SELECT * FROM reports WHERE owner_user_id = $1 ORDER BY created_at DESC LIMIT 200`,
+    `SELECT r.*, i.battery_serial, i.photo_id
+     FROM reports r
+     LEFT JOIN inspections i ON i.id = r.inspection_id
+     WHERE r.owner_user_id = $1
+     ORDER BY r.created_at DESC
+     LIMIT 200`,
     [req.user!.id]
   );
   res.json(
     rows.rows.map((r) => ({
       id: r.id,
       inspection_id: r.inspection_id,
+      battery_serial: r.battery_serial ?? null,
+      photo_id: r.photo_id ?? null,
       report_number: r.report_number,
       title: r.title,
       overall_status: r.overall_status,
@@ -2786,6 +2904,8 @@ app.post('/api/inspection/image', requireAuth, requirePermission('inspection:run
     filename: file.originalname || `frame${validated.ext}`,
     mimetype: validated.contentType,
     batterySerial,
+    stationCode,
+    sopStepNumber,
   });
   if (!infRes.ok) {
     res.status(infRes.status).json({
@@ -2810,6 +2930,27 @@ app.post('/api/inspection/image', requireAuth, requirePermission('inspection:run
   res.json({
     ...saved,
     station_id: stationCode,
+    image_quality: infRes.data.image_quality ?? null,
+    recommendations: infRes.data.recommendations ?? [],
+    detected_components: infRes.data.detected_components ?? [],
+    human_review_required: infRes.data.human_review_required ?? false,
+    human_review_reason: infRes.data.human_review_reason ?? null,
+    detections: infRes.data.detections.map((d) => ({
+      class_id: d.class_id,
+      class_name: d.class_name,
+      confidence: d.confidence,
+      bbox_xyxy: d.bbox_xyxy,
+      is_localized: Boolean(d.is_localized),
+      location: d.location ?? null,
+      explanation: d.explanation ?? null,
+      severity: d.severity ?? null,
+      expected_position: null,
+      detected_position: d.location ?? null,
+      orientation_deg: d.orientation_deg ?? null,
+      expected_angle_deg: d.expected_angle_deg ?? null,
+      angle_error_deg: d.angle_error_deg ?? null,
+      verification_status: d.verification_status,
+    })),
   });
 });
 
@@ -3241,8 +3382,36 @@ async function persistUserGroqInspectionAndReport(
       ]
     );
 
-    for (let idx = 0; idx < analysis.detected_defects.length; idx++) {
-      const defect = analysis.detected_defects[idx];
+    const components = Array.isArray(analysis.components) ? analysis.components : [];
+    const seenNames = new Set<string>();
+    let detIdx = 0;
+
+    for (const comp of components) {
+      const box = comp.bounding_box;
+      const hasValidBox =
+        box &&
+        Number.isFinite(box.x) &&
+        Number.isFinite(box.y) &&
+        Number.isFinite(box.width) &&
+        Number.isFinite(box.height) &&
+        box.width >= 0.02 &&
+        box.height >= 0.02 &&
+        !(box.width > 0.96 && box.height > 0.96);
+      const xyxy: [number, number, number, number] = hasValidBox
+        ? [
+            Number(Math.max(0, Math.min(1, box.x)).toFixed(4)),
+            Number(Math.max(0, Math.min(1, box.y)).toFixed(4)),
+            Number(Math.max(0, Math.min(1, box.x + box.width)).toFixed(4)),
+            Number(Math.max(0, Math.min(1, box.y + box.height)).toFixed(4)),
+          ]
+        : [0, 0, 1, 1];
+      const safeName = (comp.name || 'Component').slice(0, 80);
+      seenNames.add(safeName.toLowerCase());
+      const desc = (comp.defect_description || (hasValidBox ? 'Localized region' : 'Not localized')).slice(0, 80);
+      const conf =
+        typeof comp.confidence === 'number' && Number.isFinite(comp.confidence)
+          ? Math.max(0, Math.min(1, comp.confidence))
+          : 0;
       await client.query(
         `INSERT INTO detections (
            id, inspection_id, class_id, class_name, confidence, bbox_xyxy,
@@ -3251,12 +3420,55 @@ async function persistUserGroqInspectionAndReport(
         [
           crypto.randomUUID(),
           inspectionId,
-          idx,
-          defect.name.slice(0, 80),
-          analysis.confidence ?? 0,
-          JSON.stringify([0, 0, 1, 1]),
-          defect.location.slice(0, 80),
-          defect.location.slice(0, 80),
+          detIdx++,
+          safeName,
+          conf,
+          JSON.stringify(xyxy),
+          hasValidBox ? 'VLM bbox' : 'Unlocalized',
+          desc,
+          comp.status,
+        ]
+      );
+    }
+
+    for (const defect of analysis.detected_defects) {
+      const safeDefectName = (defect.name || 'Defect').slice(0, 80);
+      if (seenNames.has(safeDefectName.toLowerCase())) continue;
+      const box = defect.bounding_box;
+      const xyxyFromDefect =
+        Array.isArray(defect.bbox_xyxy) &&
+        defect.bbox_xyxy.length === 4 &&
+        defect.bbox_xyxy.every((n) => Number.isFinite(n))
+          ? defect.bbox_xyxy
+          : box &&
+              Number.isFinite(box.x) &&
+              Number.isFinite(box.y) &&
+              Number.isFinite(box.width) &&
+              Number.isFinite(box.height)
+            ? ([box.x, box.y, box.x + box.width, box.y + box.height] as [number, number, number, number])
+            : ([0, 0, 1, 1] as [number, number, number, number]);
+      const clamped: [number, number, number, number] = [
+        Number(Math.max(0, Math.min(1, xyxyFromDefect[0])).toFixed(4)),
+        Number(Math.max(0, Math.min(1, xyxyFromDefect[1])).toFixed(4)),
+        Number(Math.max(0, Math.min(1, xyxyFromDefect[2])).toFixed(4)),
+        Number(Math.max(0, Math.min(1, xyxyFromDefect[3])).toFixed(4)),
+      ];
+      await client.query(
+        `INSERT INTO detections (
+           id, inspection_id, class_id, class_name, confidence, bbox_xyxy,
+           expected_position, detected_position, verification_status
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [
+          crypto.randomUUID(),
+          inspectionId,
+          detIdx++,
+          safeDefectName,
+          typeof analysis.confidence === 'number' && Number.isFinite(analysis.confidence)
+            ? Math.max(0, Math.min(1, analysis.confidence))
+            : 0,
+          JSON.stringify(clamped),
+          (defect.location || 'Defect').slice(0, 80),
+          (defect.explanation || defect.location || 'Defect suspected').slice(0, 80),
           defect.severity,
         ]
       );
@@ -3274,7 +3486,7 @@ async function persistUserGroqInspectionAndReport(
         analysis.model.slice(0, 48),
         inspectionId,
         mappedStatus,
-        analysis.detected_defects.length,
+        detIdx,
         analysis.confidence,
         inferenceMs,
         analysis.human_review_required ? analysis.human_review_reason.slice(0, 300) : null,
@@ -3342,6 +3554,20 @@ app.post('/api/ai/analyze-battery', scanRateLimit, upload.single('file'), async 
     validated = validateImageUpload(file.buffer, file.mimetype, file.originalname);
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Invalid image file.' });
+    return;
+  }
+
+  const dims = readImageDimensions(file.buffer, validated.contentType);
+  if (!dims) {
+    res.status(400).json({
+      detail: 'Unable to read image dimensions. The image file may be corrupted or truncated.',
+    });
+    return;
+  }
+  if (dims.width < 32 || dims.height < 32) {
+    res.status(400).json({
+      detail: `Image dimensions (${dims.width}×${dims.height}px) are too small. Minimum required size is 32×32 pixels.`,
+    });
     return;
   }
 
@@ -3455,6 +3681,48 @@ app.post('/api/ai/report-pdf', scanRateLimit, upload.single('file'), async (req:
       obj.inspection_status === 'NEEDS_REVIEW'
         ? obj.inspection_status
         : 'NEEDS_REVIEW';
+    const mappedDefects = Array.isArray(obj.detected_defects)
+      ? obj.detected_defects
+          .filter((d) => d && typeof d === 'object')
+          .slice(0, 25)
+          .map((d) => ({
+            name: String(d.name || 'Visual anomaly').slice(0, 120),
+            location: String(d.location || 'Not localized').slice(0, 140),
+            explanation: String(d.explanation || '').slice(0, 600),
+            severity:
+              d.severity === 'LOW' || d.severity === 'MEDIUM' || d.severity === 'HIGH' || d.severity === 'UNKNOWN'
+                ? d.severity
+                : ('UNKNOWN' as const),
+            bounding_box:
+              d.bounding_box &&
+              typeof d.bounding_box === 'object' &&
+              Number.isFinite(d.bounding_box.x) &&
+              Number.isFinite(d.bounding_box.y) &&
+              Number.isFinite(d.bounding_box.width) &&
+              Number.isFinite(d.bounding_box.height)
+                ? {
+                    x: d.bounding_box.x,
+                    y: d.bounding_box.y,
+                    width: d.bounding_box.width,
+                    height: d.bounding_box.height,
+                  }
+                : null,
+            bbox_xyxy:
+              Array.isArray(d.bbox_xyxy) &&
+              d.bbox_xyxy.length === 4 &&
+              d.bbox_xyxy.every((n) => typeof n === 'number' && Number.isFinite(n))
+                ? (d.bbox_xyxy as [number, number, number, number])
+                : null,
+          }))
+      : [];
+    const mappedOverall =
+      obj.overall_status === 'OK' || obj.overall_status === 'DEFECT' || obj.overall_status === 'NEEDS_REVIEW'
+        ? obj.overall_status
+        : status === 'POTENTIALLY_OK'
+          ? 'OK'
+          : status === 'DEFECT_SUSPECTED'
+            ? 'DEFECT'
+            : 'NEEDS_REVIEW';
     parsed = {
       analysis_id: String(obj.analysis_id || `GVA-${crypto.randomBytes(4).toString('hex').toUpperCase()}`).slice(0, 64),
       provider: 'groq',
@@ -3463,24 +3731,49 @@ app.post('/api/ai/report-pdf', scanRateLimit, upload.single('file'), async (req:
       analyzed_at: String(obj.analyzed_at || new Date().toISOString()),
       battery_serial: obj.battery_serial ? String(obj.battery_serial).slice(0, 80) : null,
       inspection_status: status,
+      overall_status: mappedOverall,
+      needs_review: Boolean(obj.needs_review ?? (mappedOverall === 'NEEDS_REVIEW' || obj.human_review_required)),
+      components: Array.isArray(obj.components)
+        ? obj.components
+            .filter((c) => c && typeof c === 'object')
+            .slice(0, 30)
+            .map((c) => ({
+              name: String(c.name || 'Component').slice(0, 120),
+              confidence:
+                typeof c.confidence === 'number' && Number.isFinite(c.confidence)
+                  ? Math.max(0, Math.min(1, c.confidence))
+                  : null,
+              status:
+                c.status === 'OK' || c.status === 'DEFECT' || c.status === 'NEEDS_REVIEW'
+                  ? c.status
+                  : ('NEEDS_REVIEW' as const),
+              defect_description: c.defect_description ? String(c.defect_description).slice(0, 400) : null,
+              bounding_box:
+                c.bounding_box &&
+                typeof c.bounding_box === 'object' &&
+                Number.isFinite(c.bounding_box.x) &&
+                Number.isFinite(c.bounding_box.y) &&
+                Number.isFinite(c.bounding_box.width) &&
+                Number.isFinite(c.bounding_box.height)
+                  ? {
+                      x: c.bounding_box.x,
+                      y: c.bounding_box.y,
+                      width: c.bounding_box.width,
+                      height: c.bounding_box.height,
+                    }
+                  : null,
+            }))
+        : [],
+      defects: mappedDefects,
+      localization_note: String(
+        obj.localization_note ||
+          'Approximate VLM-assisted localization from Groq Vision — not a calibrated object detector.'
+      ).slice(0, 400),
       inspection_summary: String(obj.inspection_summary || '').slice(0, 1500),
       detected_components: Array.isArray(obj.detected_components)
         ? obj.detected_components.map((x) => String(x).slice(0, 120)).slice(0, 30)
         : [],
-      detected_defects: Array.isArray(obj.detected_defects)
-        ? obj.detected_defects
-            .filter((d) => d && typeof d === 'object')
-            .slice(0, 25)
-            .map((d) => ({
-              name: String(d.name || 'Visual anomaly').slice(0, 120),
-              location: String(d.location || 'Not localized').slice(0, 140),
-              explanation: String(d.explanation || '').slice(0, 600),
-              severity:
-                d.severity === 'LOW' || d.severity === 'MEDIUM' || d.severity === 'HIGH' || d.severity === 'UNKNOWN'
-                  ? d.severity
-                  : 'UNKNOWN',
-            }))
-        : [],
+      detected_defects: mappedDefects,
       recommendations: Array.isArray(obj.recommendations)
         ? obj.recommendations.map((x) => String(x).slice(0, 300)).slice(0, 20)
         : [],
@@ -3571,28 +3864,20 @@ app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
   res.status(500).send('Internal Server Error');
 });
 
+let serverBooted = false;
+
 async function startServer() {
+  if (serverBooted) {
+    console.warn('[battguard] startServer() ignored because HTTP server is already booting/running.');
+    return;
+  }
+  serverBooted = true;
   ensureStorageDirs();
 
   const cfgStatus = getDatabaseConfigStatus();
   console.log(
     `[battguard] Booting Node.js API (${APP_VERSION}) · noen_db=${cfgStatus.secret_presence.noen_db} · DATABASE_URL=${cfgStatus.secret_presence.DATABASE_URL}`
   );
-
-  // Safe startup DB check + compatible schema bootstrap (never drops data, never logs credentials)
-  if (cfgStatus.configured) {
-    const schemaRes = await ensureSchema();
-    if (schemaRes.ok) {
-      const dbHealth = await inspectDatabaseHealth();
-      console.log(
-        `[battguard] Neon PostgreSQL SELECT 1 OK · tables=${dbHealth.total_tables} · ssl=${dbHealth.database_config.ssl_enforced} · source=${dbHealth.database_config.source_env}`
-      );
-    } else {
-      console.warn(`[battguard] Startup DB warning: ${schemaRes.error}`);
-    }
-  } else {
-    console.warn('[battguard] No database secret configured (noen_db / DATABASE_URL are MISSING in process env).');
-  }
 
   // Background guest temp file & temporary report cache cleanup
   const cleanupTimer = setInterval(() => {
@@ -3607,7 +3892,7 @@ async function startServer() {
 
   const envValidation = validateEnvironmentConfig();
   console.log(
-    `[battguard] Env validation: valid=${envValidation.valid} · db=${envValidation.configuredFeatures.database} · groq=${envValidation.configuredFeatures.groqVision} · persistent_jwt=${envValidation.configuredFeatures.persistentJwtSecret}`
+    `[battguard] Env validation: valid=${envValidation.valid} · db=${envValidation.configuredFeatures.database} · groq=${envValidation.configuredFeatures.groqVision} · persistent_jwt=${envValidation.configuredFeatures.persistentJwtSecret} · cors_origins=${allowedOrigins.length}`
   );
   if (envValidation.missingRequired.length > 0) {
     console.warn(`[battguard] Missing required env vars: ${envValidation.missingRequired.join(', ')}`);
@@ -3643,11 +3928,56 @@ async function startServer() {
     });
   }
 
+  // Open HTTP port immediately so /api/health responds even while Neon cold-starts or Groq is unavailable
   const httpServer = app.listen(config.port, '0.0.0.0', () => {
     console.log(`[battguard] Listening on http://0.0.0.0:${config.port}`);
   });
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    console.error(`[battguard] HTTP server bind error on port ${config.port}: ${err.code || err.message}`);
+    process.exit(1);
+  });
   httpServer.requestTimeout = 90_000;
   httpServer.headersTimeout = 95_000;
+
+  // Non-blocking startup initialization for Neon PostgreSQL and Groq Vision diagnostics
+  void (async () => {
+    if (cfgStatus.configured) {
+      observedDiagnostics.database = {
+        ...observedDiagnostics.database,
+        status: 'initializing',
+      };
+      try {
+        const schemaRes = await ensureSchema();
+        const dbHealth = await inspectDatabaseHealth();
+        recordDbHealthObservation(dbHealth);
+        if (schemaRes.ok && dbHealth.connected) {
+          console.log(
+            `[battguard] Neon PostgreSQL SELECT 1 OK · tables=${dbHealth.total_tables} · ssl=${dbHealth.database_config.ssl_enforced} · source=${dbHealth.database_config.source_env}`
+          );
+        } else {
+          console.warn(`[battguard] Startup DB warning: ${schemaRes.error || dbHealth.error || 'Database unreachable'}`);
+        }
+      } catch (err) {
+        observedDiagnostics.database = {
+          status: 'disconnected',
+          configured: true,
+          last_checked_at: new Date().toISOString(),
+          error: err instanceof Error ? err.message : 'Database initialization failed.',
+        };
+        console.warn('[battguard] Startup DB init error:', err instanceof Error ? err.message : err);
+      }
+    } else {
+      console.warn('[battguard] No database secret configured (noen_db / DATABASE_URL are MISSING in process env).');
+    }
+
+    try {
+      const effectiveAi = await getEffectiveAiStatus();
+      recordAiHealthObservation(effectiveAi);
+      console.log(`[battguard] Groq Vision check: ${effectiveAi.label}`);
+    } catch (err) {
+      console.warn('[battguard] Startup Groq Vision probe error:', err instanceof Error ? err.message : err);
+    }
+  })();
 
   let shuttingDown = false;
   const gracefulShutdown = (signal: string) => {

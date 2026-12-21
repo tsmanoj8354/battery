@@ -251,6 +251,10 @@ export interface DetectionResult {
   class_name: string;
   confidence: number;
   bbox_xyxy: [number, number, number, number]; // normalized 0..1 [x1, y1, x2, y2]
+  is_localized?: boolean;
+  location?: string | null;
+  explanation?: string | null;
+  severity?: GroqDefectSeverity | null;
   expected_position: string | null;
   detected_position: string | null;
   orientation_deg: number | null;
@@ -261,7 +265,10 @@ export interface DetectionResult {
     | 'INCORRECT_ORIENTATION'
     | 'MISSING_COMPONENT'
     | 'LOW_CONFIDENCE'
-    | 'OUT_OF_ZONE';
+    | 'OUT_OF_ZONE'
+    | 'DEFECT_HIGH'
+    | 'DEFECT_MEDIUM'
+    | 'NEEDS_REVIEW';
 }
 
 export interface InspectionResponse {
@@ -276,6 +283,11 @@ export interface InspectionResponse {
   overall_status: 'PASS' | 'FAIL' | 'HOLD';
   polarity_status?: string | null;
   orientation_summary?: string | null;
+  image_quality?: GroqImageQuality | null;
+  recommendations?: string[];
+  detected_components?: string[];
+  human_review_required?: boolean;
+  human_review_reason?: string | null;
   detections: DetectionResult[];
   audit_hash: string | null;
   created_at: string;
@@ -411,15 +423,21 @@ export interface UserDashboardData {
   total_scans: number;
   successful_inspections: number;
   failed_inspections: number;
+  hold_inspections?: number;
   photos_count: number;
   reports_count: number;
   trends: { date: string; passed: number; failed: number; hold: number }[];
   recent_scans: {
     id: string;
     battery_serial: string | null;
+    photo_id?: string | null;
     overall_status: 'PASS' | 'FAIL' | 'HOLD';
     model_version: string | null;
     inference_ms: number;
+    detections_count?: number;
+    defect_count?: number;
+    avg_confidence?: number | null;
+    source_mode?: string | null;
     created_at: string;
   }[];
 }
@@ -435,6 +453,9 @@ export interface UserInspectionItem {
   orientation_summary: string | null;
   inference_ms: number;
   detections_count?: number;
+  defect_count?: number;
+  avg_confidence?: number | null;
+  source_mode?: string | null;
   detections?: DetectionResult[];
   created_at: string;
 }
@@ -466,6 +487,8 @@ export interface BatteryHealthEntry {
 export interface ReportRecord {
   id: string;
   inspection_id: string;
+  battery_serial?: string | null;
+  photo_id?: string | null;
   report_number: string;
   title: string;
   overall_status: 'PASS' | 'FAIL' | 'HOLD';
@@ -518,14 +541,32 @@ export interface WorkerDeviceRecord {
 }
 
 export type GroqInspectionStatus = 'POTENTIALLY_OK' | 'DEFECT_SUSPECTED' | 'NEEDS_REVIEW';
+export type GroqComponentStatus = 'OK' | 'DEFECT' | 'NEEDS_REVIEW';
 export type GroqDefectSeverity = 'LOW' | 'MEDIUM' | 'HIGH' | 'UNKNOWN';
 export type GroqImageQuality = 'GOOD' | 'POOR';
+
+export interface GroqBoundingBox {
+  x: number; // normalized 0..1 left
+  y: number; // normalized 0..1 top
+  width: number; // normalized 0..1 width
+  height: number; // normalized 0..1 height
+}
+
+export interface GroqLocalizedComponent {
+  name: string;
+  confidence: number | null; // 0..1 or null if not honestly justified
+  status: GroqComponentStatus;
+  defect_description: string | null;
+  bounding_box: GroqBoundingBox | null;
+}
 
 export interface GroqDetectedDefect {
   name: string;
   location: string;
   explanation: string;
   severity: GroqDefectSeverity;
+  bbox_xyxy?: [number, number, number, number] | null;
+  bounding_box?: GroqBoundingBox | null;
 }
 
 export interface GroqBatteryAnalysisResult {
@@ -536,6 +577,11 @@ export interface GroqBatteryAnalysisResult {
   analyzed_at: string;
   battery_serial: string | null;
   inspection_status: GroqInspectionStatus;
+  overall_status?: GroqComponentStatus;
+  needs_review?: boolean;
+  components?: GroqLocalizedComponent[];
+  defects?: GroqDetectedDefect[];
+  localization_note?: string;
   inspection_summary: string;
   detected_components: string[];
   detected_defects: GroqDetectedDefect[];

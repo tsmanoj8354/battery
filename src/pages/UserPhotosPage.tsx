@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Trash2, Upload } from 'lucide-react';
 import { api, parseApiError } from '../services/api';
 import { EmptyDataPanel, ErrorStatePanel, LoadingStatePanel, ServiceStateNotice } from '../components/ServiceState';
+import { useToast } from '../context/ToastContext';
 import type { UserPhotoRecord } from '../types/battguard';
 
 const PrivatePhotoCard: React.FC<{
@@ -46,7 +47,7 @@ const PrivatePhotoCard: React.FC<{
       <div className="p-3 space-y-2 text-xs flex-1 flex flex-col justify-between">
         <div>
           <div className="font-medium text-slate-200 truncate">{photo.original_filename}</div>
-          <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+          <div className="text-[11px] font-mono text-slate-500 mt-0.5 tabular-nums">
             {photo.battery_serial ? `${photo.battery_serial} · ` : ''}
             {(photo.file_size_bytes / 1024).toFixed(1)} KB
           </div>
@@ -70,6 +71,7 @@ const PrivatePhotoCard: React.FC<{
 
 export const UserPhotosPage: React.FC = () => {
   const queryClient = useQueryClient();
+  const { pushToast } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const query = useQuery({
     queryKey: ['user', 'photos'],
@@ -85,6 +87,10 @@ export const UserPhotosPage: React.FC = () => {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['user', 'photos'] });
       void queryClient.invalidateQueries({ queryKey: ['user', 'dashboard'] });
+      pushToast({ title: 'Photo uploaded to library', tone: 'success' });
+    },
+    onError: (err) => {
+      pushToast({ title: 'Photo upload failed', tone: 'error', description: parseApiError(err).message });
     },
   });
 
@@ -93,6 +99,10 @@ export const UserPhotosPage: React.FC = () => {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['user', 'photos'] });
       void queryClient.invalidateQueries({ queryKey: ['user', 'dashboard'] });
+      pushToast({ title: 'Photo deleted', tone: 'info' });
+    },
+    onError: (err) => {
+      pushToast({ title: 'Failed to delete photo', tone: 'error', description: parseApiError(err).message });
     },
   });
 

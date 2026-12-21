@@ -8,6 +8,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider } from './context/AuthContext';
 import { StationProvider } from './context/StationContext';
+import { ToastProvider } from './context/ToastContext';
 import { RequireAdmin, RequireAuth } from './components/ProtectedRoute';
 import { AdminLayout } from './layouts/AdminLayout';
 import { PublicLayout } from './layouts/PublicLayout';
@@ -24,9 +25,11 @@ import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { SystemHealthPage } from './pages/SystemHealthPage';
 
 // User Portal Pages
+import { UserAnalyticsPage } from './pages/UserAnalyticsPage';
 import { UserBatteryHealthPage } from './pages/UserBatteryHealthPage';
 import { UserDashboardPage } from './pages/UserDashboardPage';
 import { UserInspectionsPage } from './pages/UserInspectionsPage';
+import { UserLiveScanPage } from './pages/UserLiveScanPage';
 import { UserPhotosPage } from './pages/UserPhotosPage';
 import { UserProfilePage } from './pages/UserProfilePage';
 import { UserReportsPage } from './pages/UserReportsPage';
@@ -61,44 +64,48 @@ const queryClient = new QueryClient({
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <AuthProvider>
-        <StationProvider>
-          <BrowserRouter>
-            <Routes>
-              {/* Public Guest & Authentication Routes */}
-              <Route element={<PublicLayout />}>
-                <Route path="/" element={<HomePage />} />
-                <Route path="/public/scan" element={<CommonScanPage />} />
-                <Route path="/ai-inspection" element={<CommonScanPage />} />
-                <Route path="/scan" element={<Navigate to="/public/scan" replace />} />
-                <Route path="/health" element={<SystemHealthPage />} />
-                <Route path="/login" element={<LoginPage />} />
-                <Route path="/register" element={<RegisterPage />} />
-                <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-                <Route path="/reset-password" element={<ResetPasswordPage />} />
-                <Route path="/admin/login" element={<AdminLoginPage />} />
-              </Route>
+      <ToastProvider>
+        <AuthProvider>
+          <StationProvider>
+            <BrowserRouter>
+              <Routes>
+                {/* Public Guest & Authentication Routes */}
+                <Route element={<PublicLayout />}>
+                  <Route path="/" element={<HomePage />} />
+                  <Route path="/public/scan" element={<CommonScanPage />} />
+                  <Route path="/ai-inspection" element={<CommonScanPage />} />
+                  <Route path="/scan" element={<Navigate to="/public/scan" replace />} />
+                  <Route path="/health" element={<SystemHealthPage />} />
+                  <Route path="/login" element={<LoginPage />} />
+                  <Route path="/register" element={<RegisterPage />} />
+                  <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+                  <Route path="/reset-password" element={<ResetPasswordPage />} />
+                  <Route path="/admin/login" element={<AdminLoginPage />} />
+                </Route>
 
-              {/* Registered User Portal (Personal Ownership Enforced) */}
-              <Route
-                path="/user"
-                element={
-                  <RequireAuth>
-                    <UserLayout />
-                  </RequireAuth>
-                }
-              >
-                <Route index element={<Navigate to="/user/dashboard" replace />} />
-                <Route path="dashboard" element={<UserDashboardPage />} />
-                <Route path="scan" element={<CommonScanPage />} />
-                <Route path="ai-inspection" element={<CommonScanPage />} />
-                <Route path="inspections" element={<UserInspectionsPage />} />
-                <Route path="photos" element={<UserPhotosPage />} />
-                <Route path="battery-health" element={<UserBatteryHealthPage />} />
-                <Route path="reports" element={<UserReportsPage />} />
-                <Route path="profile" element={<UserProfilePage />} />
-                <Route path="settings" element={<UserSettingsPage />} />
-              </Route>
+                {/* Registered User Portal (Personal Ownership Enforced) */}
+                <Route
+                  path="/user"
+                  element={
+                    <RequireAuth>
+                      <UserLayout />
+                    </RequireAuth>
+                  }
+                >
+                  <Route index element={<Navigate to="/user/dashboard" replace />} />
+                  <Route path="dashboard" element={<UserDashboardPage />} />
+                  <Route path="live-scan" element={<UserLiveScanPage />} />
+                  <Route path="upload-scan" element={<CommonScanPage />} />
+                  <Route path="scan" element={<Navigate to="/user/upload-scan" replace />} />
+                  <Route path="ai-inspection" element={<Navigate to="/user/upload-scan" replace />} />
+                  <Route path="inspections" element={<UserInspectionsPage />} />
+                  <Route path="photos" element={<UserPhotosPage />} />
+                  <Route path="battery-health" element={<UserBatteryHealthPage />} />
+                  <Route path="analytics" element={<UserAnalyticsPage />} />
+                  <Route path="reports" element={<UserReportsPage />} />
+                  <Route path="profile" element={<UserProfilePage />} />
+                  <Route path="settings" element={<UserSettingsPage />} />
+                </Route>
 
               {/* Administrator Portal (Strict Admin RBAC Enforced) */}
               <Route
@@ -147,6 +154,7 @@ export default function App() {
           </BrowserRouter>
         </StationProvider>
       </AuthProvider>
-    </QueryClientProvider>
+    </ToastProvider>
+  </QueryClientProvider>
   );
 }

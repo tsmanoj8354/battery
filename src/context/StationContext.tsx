@@ -15,6 +15,7 @@ interface StationContextValue {
   readiness: ReadinessResponse | undefined;
   systemStatus: SystemStatusResponse | undefined;
   backendOnline: boolean;
+  dbOnline: boolean;
   healthLoading: boolean;
   backendError: string | null;
   refetchHealth: () => void;
@@ -67,6 +68,9 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
     Boolean(systemStatusQuery.data.api_label);
 
   const backendOnline = healthValid || systemValid;
+  const dbOnline = Boolean(
+    dbHealthQuery.data?.connected || dbHealthQuery.data?.status === 'connected'
+  );
   const healthLoading = healthQuery.isLoading && !backendOnline;
   const backendError = healthQuery.isError
     ? parseApiError(healthQuery.error).message
@@ -88,6 +92,7 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
         readiness: readyQuery.data,
         systemStatus: systemStatusQuery.data,
         backendOnline,
+        dbOnline,
         healthLoading,
         backendError,
         refetchHealth: () => {
