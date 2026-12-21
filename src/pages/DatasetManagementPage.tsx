@@ -66,7 +66,7 @@ export const DatasetManagementPage: React.FC = () => {
   const uploadMutation = useMutation({
     mutationFn: api.uploadDataset,
     onSuccess: () => {
-      setMessage({ tone: 'ok', text: 'Dataset uploaded and stored on persistent backend volume.' });
+      setMessage({ tone: 'ok', text: 'Dataset uploaded successfully.' });
       setSelectedFile(null);
       setPreFlight(null);
       void qc.invalidateQueries({ queryKey: ['datasets'] });
@@ -186,13 +186,12 @@ export const DatasetManagementPage: React.FC = () => {
       <div>
         <h2 className="text-2xl font-semibold text-slate-100">Dataset Management</h2>
         <p className="text-xs text-slate-400 mt-1">
-          Runs real browser pre-flight ZIP validation (path-traversal check, YOLO bounds, missing labels, SHA-256 duplicates) and persists uploads to FastAPI object storage.
+          Upload, validate, and manage battery inspection datasets.
         </p>
       </div>
 
       {!backendOnline && (
         <ServiceStateNotice
-          missingRequirement="Pre-flight ZIP validation runs locally in your browser. Saving datasets for training requires the FastAPI backend and mounted persistent volume."
           onRetry={() => void datasetsQuery.refetch()}
         />
       )}
@@ -275,7 +274,7 @@ export const DatasetManagementPage: React.FC = () => {
           {preFlight && (
             <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg p-4 space-y-2.5 text-xs">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-slate-100">Client Pre-Flight ZIP Audit: {preFlight.fileName}</h3>
+                <h3 className="text-sm font-semibold text-slate-100">ZIP Validation Summary: {preFlight.fileName}</h3>
                 {preFlight.unsafePaths.length === 0 && preFlight.invalidBoxes.length === 0 ? (
                   <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
                     <CheckCircle2 className="w-4 h-4" /> Structure OK
@@ -306,7 +305,7 @@ export const DatasetManagementPage: React.FC = () => {
 
           <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-[#1E2B45] text-sm font-semibold text-slate-100">
-              Registered Datasets (PostgreSQL)
+              Registered Datasets
             </div>
             {datasetsQuery.isLoading ? (
               <LoadingStatePanel label="Loading dataset versions..." />
@@ -369,7 +368,7 @@ export const DatasetManagementPage: React.FC = () => {
               </div>
             ) : (
               <EmptyDataPanel
-                message="Upload a YOLO-structured ZIP archive to register your first aerospace battery dataset version."
+                message="Upload a dataset archive to register your first version."
               />
             )}
           </div>

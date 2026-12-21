@@ -1,49 +1,54 @@
-# BattGuard Edge — Render Blueprint (Static Site Frontend + FastAPI Web Service Backend)
+# BattGuard Edge — Render Blueprint (Active Node.js API + Static Site Frontend)
 # Database: External Neon PostgreSQL (do NOT create Render PostgreSQL).
-# Source: GitHub repository. Local GPU worker connects outbound to /api/workers/heartbeat.
 
 services:
   - type: web
     name: battguard-edge-api
-    runtime: docker
-    dockerfilePath: ./backend/Dockerfile
-    dockerContext: .
+    runtime: node
+    buildCommand: npm install --include=dev --no-audit --no-fund && npm run build
+    startCommand: npm start
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
+      - key: NODE_ENV
+        value: production
       - key: ENVIRONMENT
         value: production
-      - key: LOG_LEVEL
-        value: INFO
       - key: SECRET_KEY
         generateValue: true
       - key: WORKER_API_TOKEN
         generateValue: true
       - key: DATABASE_URL
-        sync: false # External Neon PostgreSQL URI with ?sslmode=require (existing noen_db secret name is also supported — set only one)
+        sync: false # External Neon PostgreSQL URI with ?sslmode=require (existing noen_db alias is also supported)
+      - key: GROQ_API_KEY
+        sync: false # Server-side Groq Vision API key
+      - key: GROQ_VISION_MODEL
+        sync: false # Optional specific verified Groq vision model override
       - key: FRONTEND_ORIGIN
         sync: false # Exact public Render Static Site URL, e.g. https://battguard-edge-frontend.onrender.com
       - key: ALLOWED_ORIGINS
         sync: false # Optional comma-separated extra HTTPS origins
-      - key: REDIS_URL
-        sync: false # Optional; leave blank when Celery/Redis is not deployed
       - key: STORAGE_ROOT
-        value: /data/battguard
+        value: data/battguard
       - key: COOKIE_SECURE
         value: "true"
       - key: COOKIE_SAMESITE
         value: none
+      - key: ENABLE_SELF_REGISTRATION
+        value: "true"
       - key: ADMIN_MFA_REQUIRED
         value: "false"
       - key: GUEST_TEMP_RETENTION_MINUTES
         value: "30"
       - key: MAX_IMAGE_UPLOAD_MB
         value: "15"
+      - key: MAX_AI_IMAGE_UPLOAD_MB
+        value: "4"
 
   - type: web
     name: battguard-edge-frontend
     runtime: static
-    buildCommand: npm install --no-audit --no-fund && npm run build
+    buildCommand: npm install --include=dev --no-audit --no-fund && npm run build
     staticPublishPath: ./dist
     autoDeploy: true
     headers:

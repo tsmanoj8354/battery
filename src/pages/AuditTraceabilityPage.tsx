@@ -47,20 +47,13 @@ export const AuditTraceabilityPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <div>
-        <h2 className="text-2xl font-semibold text-slate-100">Audit & Traceability</h2>
-        <p className="text-xs text-slate-400 mt-1">
-          Append-only server-side SHA-256 hash chain using canonical JSON serialization. For stronger tamper resistance in production, enable external hash anchoring or immutable WORM storage via <span className="font-mono">AUDIT_ANCHOR_WEBHOOK_URL</span>.
-        </p>
+        <h2 className="text-xl font-semibold text-slate-100">Audit Logs</h2>
+        <p className="text-xs text-slate-400 mt-0.5">Review inspection audit history and verify record integrity.</p>
       </div>
 
-      {!backendOnline && (
-        <ServiceStateNotice
-          missingRequirement="Connect the FastAPI + PostgreSQL backend to query append-only audit records and execute POST /api/audit/verify."
-          onRetry={() => void auditQuery.refetch()}
-        />
-      )}
+      {!backendOnline && <ServiceStateNotice onRetry={() => void auditQuery.refetch()} />}
 
-      {backendOnline && auditQuery.isLoading && <LoadingStatePanel label="Loading hash-chained audit ledger..." />}
+      {backendOnline && auditQuery.isLoading && <LoadingStatePanel label="Loading audit logs..." />}
 
       {backendOnline && auditQuery.isError && (
         <ErrorStatePanel message={parseApiError(auditQuery.error).message} onRetry={() => void auditQuery.refetch()} />
@@ -85,10 +78,9 @@ export const AuditTraceabilityPage: React.FC = () => {
           )}
           <div className="space-y-1">
             <div className="font-semibold text-sm">
-              {report.is_valid ? 'Server Audit Chain Valid' : 'Server Audit Chain Integrity Failure'}
+              {report.is_valid ? 'Audit Chain Verified' : 'Audit Chain Integrity Alert'}
             </div>
             <p>{report.message}</p>
-            <p className="text-[11px] opacity-80">{report.storage_note}</p>
           </div>
         </div>
       )}
@@ -140,9 +132,7 @@ export const AuditTraceabilityPage: React.FC = () => {
                       { key: 'assembly_step', label: 'Step' },
                       { key: 'detection_result', label: 'Result' },
                       { key: 'model_version', label: 'Model' },
-                      { key: 'keyframe_hash', label: 'Keyframe Hash' },
-                      { key: 'previous_hash', label: 'Previous Hash' },
-                      { key: 'current_hash', label: 'Current Hash' },
+                      { key: 'current_hash', label: 'Record Hash' },
                     ],
                     items as unknown as Record<string, unknown>[]
                   )
@@ -172,9 +162,7 @@ export const AuditTraceabilityPage: React.FC = () => {
                     <th className="py-2.5 px-3">Operator</th>
                     <th className="py-2.5 px-3">Step</th>
                     <th className="py-2.5 px-3">Result</th>
-                    <th className="py-2.5 px-3">Model</th>
-                    <th className="py-2.5 px-3">Prev Hash</th>
-                    <th className="py-2.5 px-3">Current Hash</th>
+                    <th className="py-2.5 px-3">Record Hash</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#162035] font-mono">
@@ -185,8 +173,6 @@ export const AuditTraceabilityPage: React.FC = () => {
                       <td className="py-2.5 px-3 text-slate-300">{e.operator_id}</td>
                       <td className="py-2.5 px-3 font-sans text-slate-200">{e.assembly_step}</td>
                       <td className="py-2.5 px-3 font-sans text-slate-300">{e.detection_result}</td>
-                      <td className="py-2.5 px-3 text-slate-400">{e.model_version}</td>
-                      <td className="py-2.5 px-3 text-slate-500" title={e.previous_hash}>{truncateHash(e.previous_hash, 6)}</td>
                       <td className="py-2.5 px-3 text-emerald-400" title={e.current_hash}>{truncateHash(e.current_hash, 6)}</td>
                     </tr>
                   ))}
@@ -194,7 +180,7 @@ export const AuditTraceabilityPage: React.FC = () => {
               </table>
             </div>
           ) : (
-            <EmptyDataPanel message="Server-side SHA-256 audit entries will appear here once inspections or SOP overrides execute." />
+            <EmptyDataPanel message="No audit logs recorded yet." />
           )}
         </div>
       )}

@@ -48,7 +48,7 @@ export const ModelEvaluationPage: React.FC = () => {
     if (!file) return;
     setPreviewUrl(URL.createObjectURL(file));
     if (!backendOnline) {
-      setError('Backend offline. Connect FastAPI to execute real model inference.');
+      setError('Unable to connect. Please try again.');
       return;
     }
     try {
@@ -72,7 +72,7 @@ export const ModelEvaluationPage: React.FC = () => {
         <div>
           <h2 className="text-2xl font-semibold text-slate-100">Model Evaluation</h2>
           <p className="text-xs text-slate-400 mt-1">
-            Displays real holdout test-split metrics stored in PostgreSQL and executes real image predictions via the inference API.
+            Review holdout test metrics and run single-image prediction checks.
           </p>
         </div>
         {modelsQuery.data && modelsQuery.data.length > 0 && (
@@ -103,7 +103,6 @@ export const ModelEvaluationPage: React.FC = () => {
 
       {!backendOnline && (
         <ServiceStateNotice
-          missingRequirement="Real evaluation metrics, confusion matrices, and image inference testing require the FastAPI backend with Ultralytics YOLO and a test dataset."
           onRetry={() => void modelsQuery.refetch()}
         />
       )}

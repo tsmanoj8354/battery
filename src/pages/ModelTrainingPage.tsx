@@ -38,7 +38,6 @@ export const ModelTrainingPage: React.FC = () => {
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [liveMetrics, setLiveMetrics] = useState<TrainingMetricPoint[]>([]);
   const [liveLogs, setLiveLogs] = useState<string[]>([]);
-  const [wsStatus, setWsStatus] = useState<'disconnected' | 'connected'>('disconnected');
   const [actionError, setActionError] = useState<string | null>(null);
 
   const datasetsQuery = useQuery({
@@ -70,14 +69,13 @@ export const ModelTrainingPage: React.FC = () => {
     }
   }, [jobDetailQuery.data]);
 
-  // Connect real WebSocket stream for selected active job
+  // Connect WebSocket stream for selected active job only when a WebSocket worker URL is explicitly configured
   useEffect(() => {
-    if (!backendOnline || !selectedJobId) return;
+    const explicitWs = (import.meta.env.VITE_WS_BASE_URL as string | undefined)?.trim();
+    if (!backendOnline || !selectedJobId || !explicitWs) return;
     const token = getAccessToken();
     if (!token) return;
     const ws = new WebSocket(`${getWsBaseUrl()}/ws/training/${selectedJobId}?token=${encodeURIComponent(token)}`);
-    ws.onopen = () => setWsStatus('connected');
-    ws.onclose = () => setWsStatus('disconnected');
     ws.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data) as { type: string; metric?: TrainingMetricPoint; log?: string };
@@ -134,20 +132,18 @@ export const ModelTrainingPage: React.FC = () => {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-2xl font-semibold text-slate-100">AI Model Training</h2>
+          <h2 className="text-2xl font-semibold text-slate-100">Model Training</h2>
           <p className="text-xs text-slate-400 mt-1">
-            Queues real Ultralytics YOLO training jobs via Celery + Redis with PostgreSQL metric logging and WebSocket progress streaming.
+            Configure and monitor battery defect detection training jobs.
           </p>
         </div>
         <div className="flex items-center gap-3 text-xs">
-          <StatusLabel tone={readiness?.cuda_available ? 'green' : 'slate'} label={readiness?.cuda_available ? 'CUDA GPU Ready' : 'CPU Only / Unknown'} />
-          <StatusLabel tone={wsStatus === 'connected' ? 'green' : 'slate'} label={`WS: ${wsStatus}`} />
+          <StatusLabel tone={readiness?.cuda_available ? 'green' : 'slate'} label={readiness?.cuda_available ? 'GPU Ready' : 'CPU Mode'} />
         </div>
       </div>
 
       {!backendOnline && (
         <ServiceStateNotice
-          missingRequirement="Real YOLO training requires FastAPI, PostgreSQL, Redis, and the Celery worker (`backend/app/workers/tasks.py`) with Ultralytics + PyTorch installed. No fake epoch progress is generated."
           onRetry={() => {
             void datasetsQuery.refetch();
             void jobsQuery.refetch();
@@ -241,7 +237,7 @@ export const ModelTrainingPage: React.FC = () => {
           {/* Job table */}
           <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-[#1E2B45] text-sm font-semibold text-slate-100">
-              Training Jobs (PostgreSQL)
+              Training Jobs
             </div>
             {jobsQuery.isLoading ? (
               <LoadingStatePanel label="Loading training jobs..." />
@@ -301,7 +297,7 @@ export const ModelTrainingPage: React.FC = () => {
               </div>
             ) : (
               <div className="p-4">
-                <EmptyDataPanel message="No training jobs have been queued in PostgreSQL yet." />
+                <EmptyDataPanel message="No training jobs queued yet." />
               </div>
             )}
           </div>
@@ -325,8 +321,8 @@ export const ModelTrainingPage: React.FC = () => {
               </div>
             ) : (
               <EmptyDataPanel
-                title="No Streamed Metrics"
-                message="Metrics appear only when a real Celery/Ultralytics training job emits epoch updates."
+                title="No Metrics Yet"
+                message="Metrics appear once a training job begins reporting epoch progress."
               />
             )}
           </div>

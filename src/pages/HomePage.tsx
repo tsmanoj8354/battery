@@ -16,20 +16,20 @@ import { StatusLabel } from '../components/ServiceState';
 
 const ACCESS_MODES = [
   {
-    title: 'Public Guest Scan',
+    title: 'Guest Scan',
     subtitle: 'No account required',
     description:
-      'Run real battery assembly inspections via live webcam or image upload. Guest images stay in temporary retention storage only and are never linked to a permanent profile.',
+      'Inspect a battery pack using your camera or by uploading an image. Guest results are temporary and never saved to an account.',
     icon: ScanLine,
-    cta: 'Start Guest Scan',
+    cta: 'Start Scan',
     to: '/public/scan',
     accent: 'text-cyan-400 border-cyan-500/30 bg-cyan-500/10',
   },
   {
-    title: 'Registered User Portal',
+    title: 'User Workspace',
     subtitle: 'Personal inspection history',
     description:
-      'Save authorized battery scans, download real PDF inspection reports, manage private inspection photos, and record measured battery health readings under your account.',
+      'Save inspection results, review battery images, track health measurements, and download PDF reports.',
     icon: UserCheck,
     cta: 'Sign In or Register',
     to: '/register',
@@ -37,11 +37,11 @@ const ACCESS_MODES = [
   },
   {
     title: 'Administrator Console',
-    subtitle: 'Role-protected operations',
+    subtitle: 'Operations management',
     description:
-      'Manage accounts, anonymized guest retention activity, AI datasets, YOLO model training & ONNX exports, SOP definitions, alerts, and tamper-evident audit chains.',
+      'Manage users, inspect activity across stations, review quality alerts, and monitor audit records.',
     icon: ShieldCheck,
-    cta: 'Administrator Login',
+    cta: 'Admin Sign In',
     to: '/admin/login',
     accent: 'text-amber-400 border-amber-500/30 bg-amber-500/10',
   },
@@ -50,23 +50,23 @@ const ACCESS_MODES = [
 const CAPABILITIES = [
   {
     icon: Camera,
-    title: 'Live Camera & Upload Scanning',
-    detail: 'Inspect aerospace battery packs using the same vision inference pipeline across guest and authenticated sessions.',
+    title: 'Camera & Upload Scanning',
+    detail: 'Run battery inspections from a connected camera or uploaded image.',
   },
   {
     icon: FileCheck2,
-    title: 'Component, Orientation & Polarity Checks',
-    detail: 'Displays real YOLO detections, bounding boxes, confidence scores, polarity status, and assembly pass/fail/hold verdicts.',
+    title: 'Defect & Result Verification',
+    detail: 'View detected components, defect status, and final pass or fail outcomes.',
   },
   {
     icon: Lock,
-    title: 'Strict Role & Data Isolation',
-    detail: 'Guest uploads expire automatically. Registered users only access their own records, photos, and PDF inspection reports.',
+    title: 'Private Account Records',
+    detail: 'Registered users access only their own inspections, images, and PDF reports.',
   },
   {
     icon: Users,
-    title: 'PostgreSQL-Backed Traceability',
-    detail: 'Accounts, sessions, inspections, reports, and hash-chained audit logs are persisted via FastAPI and Neon PostgreSQL.',
+    title: 'Audit Traceability',
+    detail: 'Maintain reliable inspection logs and role-based oversight across teams.',
   },
 ];
 
@@ -77,38 +77,19 @@ export const HomePage: React.FC = () => {
   const dbConnected = systemStatus?.database_connected ?? readiness?.database === 'connected';
   const modelReady = systemStatus?.ai_model_ready ?? Boolean(readiness?.yolo_model_loaded);
   const modelStatus = systemStatus?.ai_model_status ?? readiness?.ai_model_status;
-  const guestReady = systemStatus?.guest_storage_ready;
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 lg:py-16 space-y-14">
       <section className="grid lg:grid-cols-12 gap-8 items-center">
         <div className="lg:col-span-7 space-y-6">
-          <div className="inline-flex items-center gap-3 px-3 py-1.5 rounded-md bg-[#0D1422] border border-[#1E2B45] text-xs">
-            <StatusLabel
-              tone={backendOnline ? 'green' : 'amber'}
-              label={backendOnline ? 'Inference API Connected' : 'BACKEND DISCONNECTED'}
-            />
-            {backendOnline && (
-              <span className="text-slate-500 font-mono">
-                Model:{' '}
-                {modelReady
-                  ? systemStatus?.active_model_version ?? readiness?.active_model_version ?? 'Loaded'
-                  : modelStatus === 'error'
-                    ? 'Error'
-                    : 'Not Configured'}
-              </span>
-            )}
-          </div>
-
           <div className="space-y-3">
             <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-slate-100 leading-[1.12]">
               Intelligent Verification.
               <span className="block text-cyan-400">Safer Battery Assembly.</span>
             </h1>
             <p className="text-sm sm:text-base text-slate-400 max-w-2xl leading-relaxed">
-              BattGuard Edge is an offline-ready aerospace battery assembly and maintenance verification platform.
-              Scan batteries immediately as a guest, or sign in to preserve authorized inspection records, private
-              photos, and tamper-evident PDF reports.
+              Verify battery assemblies using live camera capture or image upload. Run quick guest scans or sign in to save
+              your inspection history and PDF reports.
             </p>
           </div>
 
@@ -118,7 +99,7 @@ export const HomePage: React.FC = () => {
               className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded-md transition-colors"
             >
               <ScanLine className="w-4 h-4" />
-              {user ? 'Open My Scanner' : 'Start Guest Scan'}
+              {user ? 'Open Scanner' : 'Start Guest Scan'}
               <ArrowRight className="w-4 h-4" />
             </Link>
 
@@ -127,7 +108,7 @@ export const HomePage: React.FC = () => {
                 to={isAdmin ? '/admin/dashboard' : '/user/dashboard'}
                 className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-slate-100 bg-[#0D1422] hover:bg-[#131C2E] border border-[#253554] rounded-md transition-colors"
               >
-                {isAdmin ? 'Open Admin Console' : 'Go to My Dashboard'}
+                {isAdmin ? 'Admin Console' : 'My Dashboard'}
               </Link>
             ) : (
               <>
@@ -150,71 +131,41 @@ export const HomePage: React.FC = () => {
 
         <div className="lg:col-span-5">
           <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg p-5 space-y-4">
-            <div className="flex items-center justify-between border-b border-[#1E2B45] pb-3">
-              <span className="text-xs font-mono uppercase tracking-wider text-slate-400">Live Service Status</span>
-              <span className="text-[11px] font-mono text-cyan-400">No simulated data</span>
+            <div className="border-b border-[#1E2B45] pb-3">
+              <span className="text-xs font-semibold text-slate-200">Service Overview</span>
             </div>
             <div className="space-y-2.5 text-xs">
               <div className="flex items-center justify-between py-1.5 border-b border-[#162136]">
-                <span className="text-slate-400">Backend API</span>
-                <StatusLabel tone={backendOnline ? 'green' : 'red'} label={backendOnline ? 'Connected' : 'Disconnected'} />
+                <span className="text-slate-400">Application Service</span>
+                <StatusLabel tone={backendOnline ? 'green' : 'red'} label={backendOnline ? 'Online' : 'Offline'} />
               </div>
               <div className="flex items-center justify-between py-1.5 border-b border-[#162136]">
-                <span className="text-slate-400">PostgreSQL Database</span>
+                <span className="text-slate-400">Database</span>
                 <StatusLabel
                   tone={backendOnline ? (dbConnected ? 'green' : 'red') : 'slate'}
-                  label={backendOnline ? (dbConnected ? 'Connected' : 'Disconnected') : 'Unknown'}
+                  label={backendOnline ? (dbConnected ? 'Connected' : 'Disconnected') : 'Unavailable'}
                 />
               </div>
-              <div className="flex items-center justify-between py-1.5 border-b border-[#162136]">
-                <span className="text-slate-400">Vision Inference Model</span>
+              <div className="flex items-center justify-between py-1.5">
+                <span className="text-slate-400">Inspection Engine</span>
                 <StatusLabel
                   tone={modelReady ? 'green' : modelStatus === 'error' ? 'red' : 'amber'}
                   label={
                     modelReady
-                      ? systemStatus?.active_model_version ?? readiness?.active_model_version ?? 'Loaded'
+                      ? 'Ready'
                       : backendOnline
-                        ? modelStatus === 'error'
-                          ? 'Model Error'
-                          : 'Model Not Configured'
-                        : 'Unavailable'
+                        ? 'Unavailable'
+                        : 'Offline'
                   }
                 />
               </div>
-              <div className="flex items-center justify-between py-1.5">
-                <span className="text-slate-400">Guest Storage Policy</span>
-                {backendOnline && guestReady !== undefined ? (
-                  <StatusLabel
-                    tone={guestReady ? 'green' : 'red'}
-                    label={
-                      guestReady
-                        ? `Ready (${systemStatus?.guest_temp_retention_minutes ?? 30}m Auto-Cleanup)`
-                        : 'Storage Error'
-                    }
-                  />
-                ) : (
-                  <span className="font-mono text-slate-400">Unverified (API Offline)</span>
-                )}
-              </div>
             </div>
-            {!backendOnline && (
-              <p className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-500/30 rounded-md p-3 leading-relaxed">
-                Configure <span className="font-mono">VITE_API_BASE_URL</span> on the Render Static Site and ensure the
-                FastAPI Web Service and Neon PostgreSQL database are reachable to enable live verification.
-              </p>
-            )}
           </div>
         </div>
       </section>
 
       <section className="space-y-4">
-        <div>
-          <h2 className="text-xl font-semibold text-slate-100">Three Access Experiences. One Shared Platform.</h2>
-          <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Every role operates through the same BattGuard Edge interface with backend-enforced permissions and storage rules.
-          </p>
-        </div>
-
+        <h2 className="text-xl font-semibold text-slate-100">Access Options</h2>
         <div className="grid md:grid-cols-3 gap-5">
           {ACCESS_MODES.map((mode) => {
             const Icon = mode.icon;
@@ -229,7 +180,7 @@ export const HomePage: React.FC = () => {
                   </div>
                   <div>
                     <h3 className="text-base font-semibold text-slate-100">{mode.title}</h3>
-                    <p className="text-[11px] font-mono text-slate-400 mt-0.5">{mode.subtitle}</p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">{mode.subtitle}</p>
                   </div>
                   <p className="text-xs text-slate-400 leading-relaxed">{mode.description}</p>
                 </div>

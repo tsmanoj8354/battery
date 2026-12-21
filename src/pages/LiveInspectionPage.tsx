@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, CameraOff, Download, ImagePlus, Play, ScanEye, Square } from 'lucide-react';
+import { Camera, CameraOff, ChevronDown, ChevronUp, Download, ImagePlus, Play, ScanEye, Square } from 'lucide-react';
 import { api, parseApiError } from '../services/api';
 import { useStation } from '../context/StationContext';
 import type { InspectionResponse } from '../types/battguard';
 import { ServiceStateNotice, StatusLabel } from '../components/ServiceState';
 
 export const LiveInspectionPage: React.FC = () => {
-  const { batterySerial, setBatterySerial, stationCode, backendOnline, readiness, setCameraStatus } = useStation();
+  const { batterySerial, setBatterySerial, stationCode, backendOnline, healthLoading, backendError, readiness, refetchHealth, setCameraStatus } = useStation();
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -28,6 +28,7 @@ export const LiveInspectionPage: React.FC = () => {
   const [fps, setFps] = useState<number>(0);
   const [busy, setBusy] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [showDetails, setShowDetails] = useState(false);
 
   const refreshDevices = async () => {
     if (!navigator.mediaDevices?.enumerateDevices) return;
@@ -39,7 +40,7 @@ export const LiveInspectionPage: React.FC = () => {
         setSelectedDeviceId(cams[0].deviceId);
       }
     } catch {
-      // Ignore permission-gated enumeration errors until getUserMedia is invoked
+      // Ignore permission-gated enumeration errors
     }
   };
 
@@ -62,7 +63,7 @@ export const LiveInspectionPage: React.FC = () => {
   const startCamera = async () => {
     setCameraError(null);
     if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Browser MediaDevices API unavailable in this environment.');
+      setCameraError('Camera access is unavailable in this browser.');
       setCameraStatus('error');
       return;
     }
@@ -87,9 +88,9 @@ export const LiveInspectionPage: React.FC = () => {
       setCameraActive(true);
       setCameraStatus('connected');
       await refreshDevices();
-    } catch (err) {
+    } catch {
       setCameraStatus('error');
-      setCameraError(`Camera connection failed: ${err instanceof Error ? err.message : 'Permission denied'}`);
+      setCameraError('Unable to access camera. Check permissions and try again.');
     }
   };
 
@@ -101,9 +102,7 @@ export const LiveInspectionPage: React.FC = () => {
     if (sessionId) {
       const id = sessionId;
       setSessionId(null);
-      void api.stopInspectionSession({ session_id: id }).catch(() => {
-        // Ignore network errors during teardown
-      });
+      void api.stopInspectionSession({ session_id: id }).catch(() => {});
     }
     setStreamingInference(false);
     if (streamRef.current) {
@@ -117,11 +116,11 @@ export const LiveInspectionPage: React.FC = () => {
 
   const sendFrameBlob = async (blob: Blob, filename: string) => {
     if (!backendOnline) {
-      setInferenceError('Backend API is offline. Real YOLO/ONNX inference cannot run without the FastAPI server.');
+      setInferenceError(backendError || 'Backend service is currently unreachable.');
       return;
     }
     if (!batterySerial.trim()) {
-      setInferenceError('Enter a Battery Serial Number in the top bar before running inspection.');
+      setInferenceError('Enter a battery serial number before running inspection.');
       return;
     }
     if (inFlightRef.current) return;
@@ -152,7 +151,7 @@ export const LiveInspectionPage: React.FC = () => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
     if (!video || !canvas || !cameraActive) {
-      setCameraError('Start the camera first or upload an image file.');
+      setCameraError('Start the camera first or upload an image.');
       return;
     }
     canvas.width = video.videoWidth || 1280;
@@ -181,11 +180,11 @@ export const LiveInspectionPage: React.FC = () => {
       return;
     }
     if (!cameraActive || !backendOnline) {
-      setInferenceError('Continuous inspection requires both an active webcam stream and a connected FastAPI backend.');
+      setInferenceError('Start the camera to begin continuous inspection.');
       return;
     }
     if (!batterySerial.trim()) {
-      setInferenceError('Enter a Battery Serial Number in the top bar before starting inspection.');
+      setInferenceError('Enter a battery serial number before starting inspection.');
       return;
     }
     try {
@@ -198,7 +197,7 @@ export const LiveInspectionPage: React.FC = () => {
       setStreamingInference(true);
       loopTimerRef.current = window.setInterval(() => {
         void captureAndInspect();
-      }, 1000);
+      }, 2500);
     } catch (err) {
       setInferenceError(parseApiError(err).message);
     }
@@ -218,28 +217,30 @@ export const LiveInspectionPage: React.FC = () => {
   };
 
   const boxColor = (status: string) =>
-    status === 'VERIFIED'
-      ? '#10B981'
-      : status === 'LOW_CONFIDENCE'
-        ? '#F59E0B'
-        : '#EF4444';
+    status === 'VERIFIED' ? '#10B981' : status === 'LOW_CONFIDENCE' ? '#F59E0B' : '#EF4444';
+
+  const defectStatusLabel = (res: InspectionResponse) => {
+    if (res.overall_status === 'PASS') return 'No Defects Detected';
+    const defectCount = res.detections.filter((d) => d.verification_status !== 'VERIFIED').length;
+    if (defectCount > 0) return `${defectCount} Defect${defectCount === 1 ? '' : 's'} Found`;
+    return res.overall_status === 'FAIL' ? 'Defect Detected' : 'Review Required';
+  };
 
   return (
     <div className="space-y-5">
       <div>
-        <h2 className="text-2xl font-semibold text-slate-100">Live Camera Inspection</h2>
-        <p className="text-xs text-slate-400 mt-1">
-          Streams real camera frames or uploaded images directly to FastAPI YOLO / ONNX + ArUco orientation backend. No fabricated detections are rendered.
-        </p>
+        <h2 className="text-xl font-semibold text-slate-100">Live Monitoring</h2>
+        <p className="text-xs text-slate-400 mt-0.5">Run live camera or image inspections at your station.</p>
       </div>
 
-      {!backendOnline && (
+      {!healthLoading && !backendOnline && (
         <ServiceStateNotice
-          missingRequirement="Webcam preview works locally in the browser, but bounding boxes, ArUco homography, orientation angles, and verification status require the FastAPI + Ultralytics/ONNX backend."
+          title="Backend Unavailable"
+          description={backendError || 'Unable to reach the Node.js backend service.'}
+          onRetry={refetchHealth}
         />
       )}
 
-      {/* Controls */}
       <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <select
@@ -286,7 +287,7 @@ export const LiveInspectionPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#121B2D] hover:bg-[#18233A] border border-[#253554] rounded-md disabled:opacity-40"
           >
             {streamingInference ? <Square className="w-3.5 h-3.5 text-amber-400" /> : <Play className="w-3.5 h-3.5 text-emerald-400" />}
-            {streamingInference ? 'Stop Stream' : 'Start Inspection'}
+            {streamingInference ? 'Stop Stream' : 'Start Stream'}
           </button>
 
           <button
@@ -296,7 +297,7 @@ export const LiveInspectionPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#121B2D] hover:bg-[#18233A] border border-[#253554] rounded-md disabled:opacity-40"
           >
             <ScanEye className="w-3.5 h-3.5" />
-            Capture & Infer
+            Capture Frame
           </button>
 
           <button
@@ -305,7 +306,7 @@ export const LiveInspectionPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#121B2D] hover:bg-[#18233A] border border-[#253554] rounded-md"
           >
             <ImagePlus className="w-3.5 h-3.5" />
-            Inspect Image
+            Upload Image
           </button>
           <input ref={uploadRef} type="file" accept="image/jpeg,image/png,image/webp,image/jpg" className="hidden" onChange={(e) => void handleUploadImage(e)} />
         </div>
@@ -345,26 +346,16 @@ export const LiveInspectionPage: React.FC = () => {
         </div>
       )}
 
-      {/* Viewport + real backend detection readout */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
         <div className="xl:col-span-2 bg-[#0D1422] border border-[#1E2B45] rounded-lg overflow-hidden">
-          <div className="px-4 py-2.5 border-b border-[#1E2B45] bg-[#0A101D] flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-4">
-              <StatusLabel
-                tone={cameraActive ? 'green' : 'slate'}
-                label={cameraActive ? 'Webcam Live' : staticPreviewUrl ? 'Static Image' : 'No Feed'}
-              />
-              <span className="font-mono tabular-nums text-slate-300">FPS: {fps.toFixed(1)}</span>
-              <span className="font-mono tabular-nums text-slate-300">
-                Inference: {result ? `${result.inference_ms.toFixed(1)} ms` : '—'}
-              </span>
-              <span className="font-mono tabular-nums text-slate-300">
-                ArUco: {result ? `${result.aruco_markers_detected} markers` : '—'}
-              </span>
-            </div>
-            <span className="font-mono text-[11px] text-slate-500">
-              {readiness?.active_model_version ?? 'No model loaded'}
-            </span>
+          <div className="px-4 py-2.5 border-b border-[#1E2B45] bg-[#0A101D] flex items-center justify-between text-xs">
+            <StatusLabel
+              tone={cameraActive ? 'green' : 'slate'}
+              label={cameraActive ? 'Camera Live' : staticPreviewUrl ? 'Uploaded Image' : 'No Feed'}
+            />
+            {result && (
+              <span className="text-slate-400">{new Date(result.created_at).toLocaleString()}</span>
+            )}
           </div>
 
           <div className="relative aspect-video bg-[#060911] flex items-center justify-center overflow-hidden">
@@ -376,18 +367,15 @@ export const LiveInspectionPage: React.FC = () => {
             />
             {!cameraActive && (
               staticPreviewUrl ? (
-                <img src={staticPreviewUrl} alt="Uploaded battery assembly frame" className="w-full h-full object-contain" />
+                <img src={staticPreviewUrl} alt="Battery frame" className="w-full h-full object-contain" />
               ) : (
                 <div className="text-center space-y-2 px-6">
                   <Camera className="w-8 h-8 text-slate-600 mx-auto" />
-                  <p className="text-xs text-slate-400">
-                    Connect a USB/integrated inspection camera or upload a battery image to run backend inference.
-                  </p>
+                  <p className="text-xs text-slate-400">Connect a camera or upload an image to inspect.</p>
                 </div>
               )
             )}
 
-            {/* Render ONLY real detections returned from FastAPI backend */}
             {result && result.detections.length > 0 && (
               <svg viewBox="0 0 1000 1000" preserveAspectRatio="none" className="absolute inset-0 w-full h-full pointer-events-none">
                 {result.detections.map((d, i) => {
@@ -411,7 +399,7 @@ export const LiveInspectionPage: React.FC = () => {
                         fontSize={18}
                         fontFamily="IBM Plex Mono, monospace"
                       >
-                        {d.class_name} {(d.confidence * 100).toFixed(1)}%
+                        {d.class_name} {(d.confidence * 100).toFixed(0)}%
                       </text>
                     </g>
                   );
@@ -423,7 +411,7 @@ export const LiveInspectionPage: React.FC = () => {
 
         <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg flex flex-col">
           <div className="px-4 py-3 border-b border-[#1E2B45] flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-slate-100">Detection Output</h3>
+            <h3 className="text-sm font-semibold text-slate-100">Inspection Results</h3>
             {result && (
               <StatusLabel
                 tone={result.overall_status === 'PASS' ? 'green' : result.overall_status === 'HOLD' ? 'amber' : 'red'}
@@ -431,29 +419,63 @@ export const LiveInspectionPage: React.FC = () => {
               />
             )}
           </div>
-          <div className="flex-1 p-4 space-y-2.5 overflow-y-auto max-h-[420px]">
+          <div className="flex-1 p-4 space-y-3 overflow-y-auto max-h-[460px] text-xs">
             {!result ? (
-              <p className="text-xs text-slate-500">
-                No backend inference results yet. Once connected and executed, component detections, orientation angles, and verification states will appear here.
-              </p>
-            ) : result.detections.length === 0 ? (
-              <p className="text-xs text-slate-400">Model returned 0 detections above confidence threshold.</p>
+              <p className="text-slate-500">Run an inspection to view detection results and final status.</p>
             ) : (
-              result.detections.map((d, i) => (
-                <div key={d.id ?? i} className="p-3 rounded bg-[#0A101D] border border-[#1A253D] text-xs space-y-1">
-                  <div className="flex justify-between">
-                    <span className="font-medium text-slate-100">{d.class_name}</span>
-                    <span className="font-mono tabular-nums text-cyan-300">{(d.confidence * 100).toFixed(1)}%</span>
+              <>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="p-2.5 rounded bg-[#0A101D] border border-[#1E2B45]">
+                    <div className="text-[11px] text-slate-500">Inspection ID</div>
+                    <div className="font-mono text-slate-200 truncate">{result.id.slice(0, 8)}</div>
                   </div>
-                  <div className="font-mono text-[11px] text-slate-400">
-                    Angle: {d.orientation_deg != null ? `${d.orientation_deg.toFixed(1)}°` : 'N/A'} / Exp:{' '}
-                    {d.expected_angle_deg != null ? `${d.expected_angle_deg.toFixed(1)}°` : 'N/A'}
-                  </div>
-                  <div className="text-[11px] text-slate-400">
-                    Status: <span className="font-mono text-slate-200">{d.verification_status}</span>
+                  <div className="p-2.5 rounded bg-[#0A101D] border border-[#1E2B45]">
+                    <div className="text-[11px] text-slate-500">Defect Status</div>
+                    <div className="text-slate-200">{defectStatusLabel(result)}</div>
                   </div>
                 </div>
-              ))
+
+                {result.orientation_summary && (
+                  <div className="p-2.5 rounded bg-[#0A101D] border border-[#1E2B45] text-slate-300 leading-relaxed">
+                    {result.orientation_summary}
+                  </div>
+                )}
+
+                {result.detections.length === 0 ? (
+                  <p className="text-slate-400">No defects reported.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {result.detections.map((d, i) => (
+                      <div key={d.id ?? i} className="p-2.5 rounded bg-[#0A101D] border border-[#1A253D] flex items-center justify-between">
+                        <div>
+                          <div className="font-medium text-slate-100">{d.class_name}</div>
+                          <div className="text-[11px] text-slate-500">{d.verification_status}</div>
+                        </div>
+                        <span className="font-mono tabular-nums text-cyan-300">{(d.confidence * 100).toFixed(1)}%</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-[#1E2B45]">
+                  <button
+                    type="button"
+                    onClick={() => setShowDetails((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-200"
+                  >
+                    {showDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    {showDetails ? 'Hide Inspection Details' : 'Inspection Details'}
+                  </button>
+                  {showDetails && (
+                    <div className="mt-2.5 p-2.5 rounded bg-[#0A101D] border border-[#1E2B45] grid grid-cols-2 gap-2 text-[11px] font-mono text-slate-300">
+                      <div>FPS: {fps.toFixed(1)}</div>
+                      <div>Latency: {result.inference_ms.toFixed(1)} ms</div>
+                      <div>Markers: {result.aruco_markers_detected}</div>
+                      <div>Model: {result.model_version ?? readiness?.active_model_version ?? '—'}</div>
+                    </div>
+                  )}
+                </div>
+              </>
             )}
           </div>
           {staticPreviewUrl && (
@@ -464,7 +486,7 @@ export const LiveInspectionPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 text-xs text-cyan-400 hover:text-cyan-300"
               >
                 <Download className="w-3.5 h-3.5" />
-                Download Captured Frame
+                Download Image
               </a>
             </div>
           )}

@@ -15,6 +15,7 @@ interface StationContextValue {
   readiness: ReadinessResponse | undefined;
   systemStatus: SystemStatusResponse | undefined;
   backendOnline: boolean;
+  healthLoading: boolean;
   backendError: string | null;
   refetchHealth: () => void;
 }
@@ -54,10 +55,24 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
     retry: false,
   });
 
-  const backendOnline =
-    (healthQuery.isSuccess && healthQuery.data?.status === 'ok') ||
-    (systemStatusQuery.isSuccess && Boolean(systemStatusQuery.data?.api_label));
-  const backendError = healthQuery.isError ? parseApiError(healthQuery.error).message : null;
+  const healthValid =
+    healthQuery.isSuccess &&
+    typeof healthQuery.data === 'object' &&
+    healthQuery.data !== null &&
+    healthQuery.data.status === 'ok';
+  const systemValid =
+    systemStatusQuery.isSuccess &&
+    typeof systemStatusQuery.data === 'object' &&
+    systemStatusQuery.data !== null &&
+    Boolean(systemStatusQuery.data.api_label);
+
+  const backendOnline = healthValid || systemValid;
+  const healthLoading = healthQuery.isLoading && !backendOnline;
+  const backendError = healthQuery.isError
+    ? parseApiError(healthQuery.error).message
+    : healthQuery.isSuccess && !healthValid
+      ? 'Health endpoint returned an unexpected response (check VITE_API_BASE_URL).'
+      : null;
 
   return (
     <StationContext.Provider
@@ -73,6 +88,7 @@ export const StationProvider: React.FC<{ children: React.ReactNode }> = ({ child
         readiness: readyQuery.data,
         systemStatus: systemStatusQuery.data,
         backendOnline,
+        healthLoading,
         backendError,
         refetchHealth: () => {
           void healthQuery.refetch();

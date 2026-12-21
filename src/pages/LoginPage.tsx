@@ -1,13 +1,15 @@
 import React, { useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { Activity, AlertCircle, CheckCircle2, Eye, EyeOff, ShieldCheck } from 'lucide-react';
+import { Activity, AlertCircle, CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { getApiBaseUrl, parseApiError } from '../services/api';
+import { parseApiError } from '../services/api';
 
 export const LoginPage: React.FC = () => {
   const {
-    authBackendOnline,
+    isLoading,
+    authStatusKind,
     authError,
+    authDiagnostic,
     sessionExpiredNotice,
     clearSessionExpiredNotice,
     pendingGuestScan,
@@ -53,21 +55,21 @@ export const LoginPage: React.FC = () => {
             <Activity className="w-5 h-5 text-cyan-400" />
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-slate-100">Sign In to BattGuard Edge</h1>
-            <p className="text-xs text-slate-400">Access your personal scans, reports, and battery health logs.</p>
+            <h1 className="text-lg font-semibold text-slate-100">Sign In</h1>
+            <p className="text-xs text-slate-400">Access your inspections, images, and reports.</p>
           </div>
         </div>
 
         {registeredSuccess && (
           <div className="p-3 rounded-md bg-emerald-500/10 border border-emerald-500/35 text-xs text-emerald-200 flex items-start gap-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-            <span>Account created successfully. Please sign in with your email and password.</span>
+            <span>Account created. Sign in with your email and password.</span>
           </div>
         )}
 
         {pendingGuestScan && (
           <div className="p-3 rounded-md bg-cyan-500/10 border border-cyan-500/30 text-xs text-cyan-100">
-            You have a temporary guest scan in this session. After signing in, you can choose whether to save it to your account.
+            You have an unsaved scan from this session. Sign in to save it to your account.
           </div>
         )}
 
@@ -75,7 +77,7 @@ export const LoginPage: React.FC = () => {
           <div className="p-3 rounded-md bg-red-950/30 border border-red-500/40 text-xs text-red-200 flex items-start justify-between gap-2">
             <div>
               <div className="font-semibold text-red-300">Session Expired</div>
-              <p className="text-red-100/80 mt-0.5">Your access token expired or was rejected. Please sign in again.</p>
+              <p className="text-red-100/80 mt-0.5">Please sign in again.</p>
             </div>
             <button
               type="button"
@@ -87,19 +89,24 @@ export const LoginPage: React.FC = () => {
           </div>
         )}
 
-        {!authBackendOnline && (
-          <div className="p-3 rounded-md bg-amber-500/10 border border-amber-500/35 text-xs text-amber-200 space-y-1.5">
-            <div className="flex items-center gap-2 font-semibold">
-              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>BACKEND DISCONNECTED</span>
+        {!isLoading && authStatusKind !== 'online' && (
+          <div className="p-3 rounded-md bg-amber-500/10 border border-amber-500/35 text-xs text-amber-200 flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-semibold text-amber-300">
+                  {authStatusKind === 'database_unavailable' ? 'Database Unavailable' : 'Backend Unavailable'}
+                </div>
+                <p>{authError || 'Unable to verify authentication service status.'}</p>
+                {authDiagnostic && (
+                  <p className="font-mono text-[10px] text-amber-200/80 break-all">{authDiagnostic}</p>
+                )}
+              </div>
             </div>
-            <p className="text-amber-100/80 leading-relaxed">
-              {authError ?? `Could not reach ${getApiBaseUrl()}/auth/status.`} Start the FastAPI backend to sign in.
-            </p>
             <button
               type="button"
               onClick={() => void refreshAuthStatus()}
-              className="px-2.5 py-1 bg-amber-400 text-slate-950 font-medium rounded"
+              className="px-2.5 py-1 bg-amber-400 text-slate-950 font-medium rounded shrink-0"
             >
               Retry
             </button>
@@ -107,11 +114,6 @@ export const LoginPage: React.FC = () => {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
-          <div className="flex items-center gap-2 text-cyan-300 font-medium">
-            <ShieldCheck className="w-4 h-4" />
-            <span>Registered User Sign In</span>
-          </div>
-
           <div>
             <label className="block text-slate-400 mb-1">Email Address</label>
             <input
@@ -165,7 +167,7 @@ export const LoginPage: React.FC = () => {
 
           <button
             type="submit"
-            disabled={submitting || !authBackendOnline}
+            disabled={submitting}
             className="w-full py-2.5 px-4 font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 rounded-md transition-colors"
           >
             {submitting ? 'Signing In...' : 'Sign In'}
@@ -174,7 +176,7 @@ export const LoginPage: React.FC = () => {
 
         <div className="space-y-2 text-xs text-center border-t border-[#1E2B45] pt-4 text-slate-400">
           <div>
-            New to BattGuard Edge?{' '}
+            New here?{' '}
             <Link to="/register" className="text-cyan-400 hover:text-cyan-300 font-medium">
               Create an account
             </Link>
@@ -182,7 +184,7 @@ export const LoginPage: React.FC = () => {
           <div>
             Administrator?{' '}
             <Link to="/admin/login" className="text-amber-400 hover:text-amber-300 font-medium">
-              Go to Admin Login
+              Admin Sign In
             </Link>
           </div>
         </div>

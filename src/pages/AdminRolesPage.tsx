@@ -25,14 +25,14 @@ export const AdminRolesPage: React.FC = () => {
         <div>
           <h1 className="text-xl font-semibold text-slate-100">Roles & Permissions</h1>
           <p className="text-xs text-slate-400 mt-0.5">
-            Backend-enforced role matrix loaded directly from PostgreSQL role and permission tables.
+            Role access matrix and assigned permissions.
           </p>
         </div>
         <KeyRound className="w-5 h-5 text-cyan-400" />
       </div>
 
       {roles.length === 0 ? (
-        <EmptyDataPanel message="No roles configured in the database." />
+        <EmptyDataPanel message="No roles configured." />
       ) : (
         <div className="grid md:grid-cols-2 gap-4">
           {roles.map((role) => (
@@ -40,7 +40,7 @@ export const AdminRolesPage: React.FC = () => {
               <div className="flex items-center justify-between border-b border-[#1E2B45] pb-2.5">
                 <h2 className="text-sm font-semibold text-slate-100">{role.name}</h2>
                 <span className="font-mono text-[11px] text-cyan-300">
-                  {role.permissions.length} / {role.total_system_permissions} perms
+                  {role.permissions.length} / {role.total_system_permissions} permissions
                 </span>
               </div>
               {role.description && <p className="text-slate-400">{role.description}</p>}

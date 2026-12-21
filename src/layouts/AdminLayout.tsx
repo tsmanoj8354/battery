@@ -3,7 +3,6 @@ import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   Activity,
   Bell,
-  BookOpen,
   Camera,
   ChevronLeft,
   ChevronRight,
@@ -28,7 +27,6 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useStation } from '../context/StationContext';
 import { useRealtimeEvents } from '../hooks/useRealtimeEvents';
-import { StatusLabel } from '../components/ServiceState';
 
 interface AdminNavItem {
   to: string;
@@ -39,37 +37,36 @@ interface AdminNavItem {
 
 const ADMIN_NAV: AdminNavItem[] = [
   { to: '/admin/dashboard', label: 'Overview', icon: LayoutDashboard, group: 'control' },
-  { to: '/admin/users', label: 'User Management', icon: Users, group: 'control' },
+  { to: '/admin/users', label: 'Users', icon: Users, group: 'control' },
   { to: '/admin/guests', label: 'Guest Activity', icon: UserCheck, group: 'control' },
-  { to: '/admin/inspections', label: 'All Inspections', icon: FileCheck2, group: 'control' },
+  { to: '/admin/inspections', label: 'Inspections', icon: FileCheck2, group: 'control' },
   { to: '/admin/live', label: 'Live Monitoring', icon: Camera, group: 'control' },
-  { to: '/admin/datasets', label: 'Dataset Management', icon: Database, group: 'ai' },
-  { to: '/admin/training', label: 'AI Model Training', icon: Cpu, group: 'ai' },
+  { to: '/admin/datasets', label: 'Datasets', icon: Database, group: 'ai' },
+  { to: '/admin/training', label: 'Model Training', icon: Cpu, group: 'ai' },
   { to: '/admin/evaluation', label: 'Model Evaluation', icon: LineChart, group: 'ai' },
-  { to: '/admin/models', label: 'Model Management', icon: Layers, group: 'ai' },
-  { to: '/admin/sop', label: 'SOP Management', icon: GitBranch, group: 'ai' },
+  { to: '/admin/models', label: 'Models', icon: Layers, group: 'ai' },
+  { to: '/admin/sop', label: 'Workflows (SOP)', icon: GitBranch, group: 'ai' },
   { to: '/admin/alerts', label: 'Alerts', icon: Bell, group: 'system' },
   { to: '/admin/audit', label: 'Audit Logs', icon: ShieldCheck, group: 'system' },
   { to: '/admin/stations', label: 'Stations', icon: Radio, group: 'system' },
   { to: '/admin/health', label: 'System Health', icon: HeartPulse, group: 'system' },
   { to: '/admin/roles', label: 'Roles & Permissions', icon: KeyRound, group: 'system' },
-  { to: '/admin/api-docs', label: 'API Docs', icon: BookOpen, group: 'system' },
   { to: '/admin/settings', label: 'Settings', icon: Settings, group: 'system' },
 ];
 
 const GROUP_LABEL: Record<AdminNavItem['group'], string> = {
   control: 'Administration',
-  ai: 'Vision AI & SOP',
-  system: 'Governance & Infra',
+  ai: 'Vision & Quality',
+  system: 'System',
 };
 
 export const AdminLayout: React.FC = () => {
   const { user, logout } = useAuth();
-  const { backendOnline, readiness } = useStation();
+  const { backendOnline } = useStation();
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const { connected: wsConnected } = useRealtimeEvents(backendOnline && Boolean(user));
+  useRealtimeEvents(backendOnline && Boolean(user));
 
   const handleLogout = async () => {
     await logout();
@@ -116,7 +113,7 @@ export const AdminLayout: React.FC = () => {
           {!collapsed && (
             <div className="min-w-0">
               <div className="text-sm font-semibold text-slate-100 whitespace-nowrap">BattGuard Edge</div>
-              <div className="text-[10px] text-amber-400 whitespace-nowrap">Administrator Portal</div>
+              <div className="text-[10px] text-amber-400 whitespace-nowrap">Admin</div>
             </div>
           )}
         </Link>
@@ -138,7 +135,7 @@ export const AdminLayout: React.FC = () => {
           className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium text-red-300 bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 rounded-md"
         >
           <LogOut className="w-3.5 h-3.5" />
-          {!collapsed && <span>Logout</span>}
+          {!collapsed && <span>Sign Out</span>}
         </button>
         <button
           type="button"
@@ -169,22 +166,15 @@ export const AdminLayout: React.FC = () => {
             <button type="button" onClick={() => setMobileOpen(true)} className="lg:hidden p-1.5 text-slate-300">
               <Menu className="w-5 h-5" />
             </button>
-            <span className="text-sm font-semibold text-slate-100">Administration Control Plane</span>
+            <span className="text-sm font-semibold text-slate-100">Administration</span>
           </div>
 
-          <div className="flex items-center gap-3 text-xs">
-            <div className="hidden xl:flex items-center gap-3 pr-2 border-r border-[#1E2B45]">
-              <StatusLabel tone={readiness?.database === 'connected' ? 'green' : 'red'} label={readiness?.database === 'connected' ? 'Neon DB: Connected' : 'DB: Offline'} />
-              <StatusLabel tone={backendOnline ? 'green' : 'red'} label={backendOnline ? 'API: Live' : 'API: Offline'} />
-              <StatusLabel tone={wsConnected ? 'cyan' : 'slate'} label={wsConnected ? 'WS: Live' : 'WS: Off'} />
+          {user && (
+            <div className="text-right leading-tight hidden sm:block">
+              <div className="text-xs font-medium text-slate-200">{user.full_name}</div>
+              <div className="text-[10px] text-amber-400">Administrator</div>
             </div>
-            {user && (
-              <div className="text-right leading-tight hidden sm:block">
-                <div className="text-xs font-medium text-slate-200">{user.full_name}</div>
-                <div className="text-[10px] font-mono text-amber-400">{user.operator_code} · Administrator</div>
-              </div>
-            )}
-          </div>
+          )}
         </header>
 
         <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">

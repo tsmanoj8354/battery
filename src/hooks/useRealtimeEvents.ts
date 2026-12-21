@@ -21,7 +21,8 @@ export function useRealtimeEvents(enabled: boolean): {
   const [lastEvent, setLastEvent] = useState<RealtimeEventMessage | null>(null);
 
   useEffect(() => {
-    if (!enabled) {
+    const explicitWs = (import.meta.env.VITE_WS_BASE_URL as string | undefined)?.trim();
+    if (!enabled || !explicitWs) {
       setConnected(false);
       return;
     }

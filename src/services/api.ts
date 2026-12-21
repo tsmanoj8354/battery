@@ -14,6 +14,8 @@ import type {
   DatabaseHealthResponse,
   DatasetImageRecord,
   DatasetRecord,
+  GroqBatteryAnalysisResult,
+  GroqVisionStatusResponse,
   GuestScanResponse,
   HealthResponse,
   InspectionResponse,
@@ -36,12 +38,25 @@ import type {
 } from '../types/battguard';
 
 function normalizeApiBaseUrl(raw?: string): string {
-  if (!raw || !/^https?:\/\//i.test(raw.trim())) {
-    // Only fall back to localhost during local Vite development.
-    return import.meta.env.PROD ? '' : 'http://localhost:8000/api';
+  let trimmed = (raw || '').trim();
+  if (!trimmed) {
+    // Same-origin Node.js Express API mounted on the managed Vite/production server
+    return '/api';
   }
-  const clean = raw.trim().replace(/\/+$/, '');
-  return clean.endsWith('/api') ? clean : `${clean}/api`;
+  // If user configured a bare domain in Render (e.g. battguard-edge-api.onrender.com), default to HTTPS
+  if (!/^https?:\/\//i.test(trimmed) && !trimmed.startsWith('/')) {
+    if (/^[a-z0-9.-]+\.[a-z]{2,}(:\d+)?(\/.*)?$/i.test(trimmed)) {
+      trimmed = `https://${trimmed}`;
+    } else {
+      trimmed = `/${trimmed}`;
+    }
+  }
+  // Strip trailing slashes and collapse accidental duplicate /api segments
+  let clean = trimmed.replace(/\/+$/, '');
+  while (/\/api\/api$/i.test(clean)) {
+    clean = clean.replace(/\/api$/i, '');
+  }
+  return /\/api$/i.test(clean) ? clean : `${clean}/api`;
 }
 
 let runtimeApiBaseUrl: string = normalizeApiBaseUrl(import.meta.env.VITE_API_BASE_URL as string | undefined);
@@ -51,13 +66,16 @@ export function getApiBaseUrl(): string {
 }
 
 export function getBackendOriginUrl(): string {
+  if (runtimeApiBaseUrl.startsWith('/')) {
+    return typeof window !== 'undefined' ? window.location.origin : '';
+  }
   return runtimeApiBaseUrl.replace(/\/api$/, '');
 }
 
 export function setApiBaseUrl(url: string): void {
   const trimmed = url.trim().replace(/\/+$/, '');
-  if (!/^https?:\/\//i.test(trimmed)) {
-    throw new Error('API URL must begin with http:// or https://');
+  if (!/^https?:\/\//i.test(trimmed) && !trimmed.startsWith('/')) {
+    throw new Error('API URL must begin with http://, https://, or /');
   }
   runtimeApiBaseUrl = normalizeApiBaseUrl(trimmed);
   apiClient.defaults.baseURL = runtimeApiBaseUrl;
@@ -90,7 +108,7 @@ export function onSessionExpired(handler: (() => void) | null): void {
 
 export const apiClient = axios.create({
   baseURL: runtimeApiBaseUrl,
-  timeout: 25000,
+  timeout: 45000,
   withCredentials: true,
   headers: {
     'X-Requested-With': 'BattGuardEdgeSPA',
@@ -100,11 +118,7 @@ export const apiClient = axios.create({
 // Request interceptor: attach current Bearer token & ensure latest base URL
 apiClient.interceptors.request.use((config) => {
   if (!runtimeApiBaseUrl) {
-    return Promise.reject(
-      new Error(
-        'API URL NOT CONFIGURED — Set VITE_API_BASE_URL (e.g. https://battguard-edge-api.onrender.com/api) in your Render Static Site environment variables and redeploy.'
-      )
-    );
+    return Promise.reject(new Error('API base URL is not configured. Check VITE_API_BASE_URL and try again.'));
   }
   config.baseURL = runtimeApiBaseUrl;
   if (inMemoryAccessToken) {
@@ -133,30 +147,119 @@ apiClient.interceptors.response.use(
   }
 );
 
+const INTERNAL_ERROR_PATTERN =
+  /(\bSELECT\s+.+\s+FROM\b|\bINSERT\s+INTO\b|\bUPDATE\s+\w+\s+SET\b|\bDELETE\s+FROM\b|ECONN|ENOTFOUND|ETIMEDOUT|PostgreSQL|psycopg|\bpg_|stack\s*trace|noen_db|DATABASE_URL|SECRET_KEY|localhost|127\.0\.0\.1|:\d{4}\/|\/app\/|SyntaxError|TypeError|ReferenceError)/i;
+
+function classifyApiError(status: number | undefined, raw: unknown): ApiErrorInfo['category'] {
+  const detail = typeof raw === 'string' ? raw.trim() : '';
+  if (status === undefined) return 'backend_unavailable';
+  if (status === 503 && /database|noen_db|DATABASE_URL|postgresql|neon|disconnected/i.test(detail)) {
+    return 'database_unavailable';
+  }
+  if (/mfa|authenticator|verification code|6-digit/i.test(detail) && (status === 401 || status === 403 || status === 400)) {
+    return 'mfa_error';
+  }
+  if (status === 401) return 'invalid_credentials';
+  if (status === 403) return 'unauthorized_admin';
+  if (status === 400 || status === 409 || status === 422) return 'validation';
+  if (status >= 500) return 'server_error';
+  return 'server_error';
+}
+
+function sanitizeErrorDetail(status: number | undefined, raw: unknown): string {
+  const detail = typeof raw === 'string' ? raw.trim() : '';
+
+  if (status === 429) {
+    if (/groq|rate limit|try again in/i.test(detail) && detail.length <= 240 && !INTERNAL_ERROR_PATTERN.test(detail)) {
+      return detail;
+    }
+    return 'Too many requests. Please wait a moment and try again.';
+  }
+  if (status === 503) {
+    if (/database|noen_db|DATABASE_URL|postgresql|neon/i.test(detail)) {
+      return 'Database unavailable. Check Neon PostgreSQL connectivity and retry.';
+    }
+    if (/GROQ_API_KEY|groq|vision model/i.test(detail) && detail.length <= 220 && !INTERNAL_ERROR_PATTERN.test(detail)) {
+      return detail;
+    }
+    if (/inference service disconnected/i.test(detail)) {
+      return 'Inference service disconnected. Please verify the AI inference server.';
+    }
+    if (/model not found/i.test(detail)) {
+      return 'Configured AI model file was not found on the server.';
+    }
+    if (/model not configured|no yolo\/onnx model|no trained/i.test(detail)) {
+      return 'MODEL NOT CONFIGURED — No active AI defect detection model is loaded yet.';
+    }
+    if (/model|scan|yolo|onnx|weights|inference/i.test(detail)) {
+      return 'Inspection scanning is currently unavailable. Please try again later.';
+    }
+    return 'Service temporarily unavailable. Please try again.';
+  }
+  if (status === 502 || status === 504) {
+    if (/groq|GROQ_API_KEY|vision/i.test(detail) && detail.length <= 220 && !INTERNAL_ERROR_PATTERN.test(detail)) {
+      return detail;
+    }
+    return 'Backend gateway timed out or restarted. Please try again.';
+  }
+  if (status !== undefined && status >= 500) {
+    if (detail && !detail.includes('\n') && detail.length <= 220 && !INTERNAL_ERROR_PATTERN.test(detail)) {
+      return detail;
+    }
+    return 'Server error while processing request. Please try again.';
+  }
+  if (
+    !detail ||
+    detail.includes('\n') ||
+    detail.length > 220 ||
+    INTERNAL_ERROR_PATTERN.test(detail) ||
+    /^Request failed with status code/i.test(detail)
+  ) {
+    if (status === 401) return 'Invalid credentials or session expired. Please sign in again.';
+    if (status === 403) return 'You do not have permission to perform this action.';
+    if (status === 404) return 'Requested record was not found.';
+    return 'Unable to complete request. Please try again.';
+  }
+  return detail;
+}
+
 export function parseApiError(error: unknown): ApiErrorInfo {
   if (axios.isAxiosError(error)) {
     const ax = error as AxiosError<{ detail?: string; message?: string }>;
+    const endpoint = ax.config?.url || '';
+    const method = (ax.config?.method || 'GET').toUpperCase();
+    const safeEndpointPath = endpoint.startsWith('/') ? `/api${endpoint}` : endpoint;
+    const target = `${method} ${safeEndpointPath}`;
     if (!ax.response) {
-      const base = getApiBaseUrl();
+      const isTimeout = ax.code === 'ECONNABORTED' || /timeout/i.test(ax.message || '');
       return {
         status: null,
         isNetworkError: true,
-        message: base
-          ? `BACKEND DISCONNECTED — Cannot reach ${base}. Verify FastAPI is running on Render and CORS (FRONTEND_ORIGIN) allows this origin.`
-          : 'API URL NOT CONFIGURED — Set VITE_API_BASE_URL in the Render Static Site environment settings and redeploy.',
+        category: 'backend_unavailable',
+        message: isTimeout
+          ? 'Backend request timed out. The server may be starting up — click Retry to try again.'
+          : 'Cannot reach the backend API. Check server health, VITE_API_BASE_URL, and CORS settings, then click Retry.',
+        diagnostic: `${isTimeout ? 'TIMEOUT' : ax.code || 'NETWORK_ERROR'} · ${target}`,
       };
     }
-    const detail = ax.response.data?.detail ?? ax.response.data?.message ?? ax.message;
+    const rawDetail = ax.response.data?.detail ?? ax.response.data?.message ?? ax.message;
     return {
       status: ax.response.status,
       isNetworkError: false,
-      message: typeof detail === 'string' ? detail : `HTTP ${ax.response.status} error`,
+      category: classifyApiError(ax.response.status, rawDetail),
+      message: sanitizeErrorDetail(ax.response.status, rawDetail),
+      diagnostic: `HTTP ${ax.response.status} · ${target}`,
     };
   }
+  const msg = error instanceof Error ? error.message : '';
   return {
     status: null,
     isNetworkError: false,
-    message: error instanceof Error ? error.message : 'Unexpected API error',
+    category: 'server_error',
+    message:
+      !msg || INTERNAL_ERROR_PATTERN.test(msg)
+        ? 'Something went wrong. Please try again.'
+        : msg,
   };
 }
 
@@ -189,7 +292,9 @@ export const api = {
   authStatus: async () =>
     (
       await apiClient.get<{
+        database_connected?: boolean;
         bootstrap_required: boolean;
+        first_run_claim_available?: boolean;
         admin_configured?: boolean;
         self_registration_enabled: boolean;
         admin_mfa_required?: boolean;
@@ -204,8 +309,21 @@ export const api = {
     employee_id?: string;
     accept_terms: boolean;
   }) => (await apiClient.post<{ message: string; user: AuthUser }>('/auth/register', payload)).data,
-  bootstrapAdmin: async (payload: { email: string; full_name: string; operator_code: string; password: string }) =>
-    (await apiClient.post<{ access_token: string; user: AuthUser }>('/auth/bootstrap', payload)).data,
+  bootstrapAdminSetupMfa: async (email: string) =>
+    (
+      await apiClient.post<{ secret: string; otpauth_uri: string; enrollment_token: string }>(
+        '/auth/bootstrap/setup-mfa',
+        { email }
+      )
+    ).data,
+  bootstrapAdmin: async (payload: {
+    email: string;
+    full_name: string;
+    operator_code?: string;
+    password: string;
+    enrollment_token?: string;
+    mfa_code?: string;
+  }) => (await apiClient.post<{ access_token: string; user: AuthUser }>('/auth/bootstrap', payload)).data,
   login: async (email: string, password: string, remember_me = false) =>
     (await apiClient.post<{ access_token: string; user: AuthUser }>('/auth/login', { email, password, remember_me }))
       .data,
@@ -234,6 +352,39 @@ export const api = {
   mfaSetup: async () => (await apiClient.post<{ secret: string; otpauth_uri: string }>('/auth/mfa/setup')).data,
   mfaEnable: async (code: string) => (await apiClient.post<{ mfa_enabled: boolean }>('/auth/mfa/enable', { code })).data,
 
+  // Groq Vision Battery Inspection & PDF Reports
+  groqAiStatus: async (probe = true) =>
+    (await apiClient.get<GroqVisionStatusResponse>('/ai/vision-status', { params: { probe: String(probe) } })).data,
+  groqAiModels: async () =>
+    (
+      await apiClient.get<{ ok: boolean; models: string[]; selected_model: string | null; detail: string }>('/ai/models')
+    ).data,
+  analyzeBatteryWithGroq: async (formData: FormData) =>
+    (
+      await apiClient.post<GroqBatteryAnalysisResult>('/ai/analyze-battery', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 65000,
+      })
+    ).data,
+  downloadGroqReportPdf: async (params: {
+    analysis: GroqBatteryAnalysisResult;
+    imageBlob?: Blob | null;
+    imageFilename?: string | null;
+  }) => {
+    const fd = new FormData();
+    fd.append('analysis', JSON.stringify(params.analysis));
+    if (params.imageBlob) {
+      fd.append('file', params.imageBlob, params.imageFilename || 'battery-image.png');
+    }
+    return (
+      await apiClient.post<Blob>('/ai/report-pdf', fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        responseType: 'blob',
+        timeout: 30000,
+      })
+    ).data;
+  },
+
   // Public Guest Scanning (temporary processing only)
   publicScan: async (formData: FormData) =>
     (
@@ -259,7 +410,7 @@ export const api = {
     ).data,
   claimGuestScan: async (payload: { guest_claim_token: string; battery_serial?: string; confirm_save: boolean }) =>
     (await apiClient.post<UserScanResponse>('/user/claim-guest-scan', payload)).data,
-  userInspections: async (params?: { page?: number; page_size?: number }) =>
+  userInspections: async (params?: { search?: string; status?: string; page?: number; page_size?: number }) =>
     (
       await apiClient.get<{ items: UserInspectionItem[]; total: number; page: number; page_size: number }>(
         '/user/inspections',
@@ -268,6 +419,13 @@ export const api = {
     ).data,
   userInspection: async (id: string) => (await apiClient.get<UserInspectionItem>(`/user/inspections/${id}`)).data,
   userPhotos: async () => (await apiClient.get<UserPhotoRecord[]>('/user/photos')).data,
+  uploadUserPhoto: async (formData: FormData) =>
+    (
+      await apiClient.post<UserPhotoRecord>('/user/photos', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 60000,
+      })
+    ).data,
   userPhotoBlob: async (photoId: string) =>
     (await apiClient.get<Blob>(`/user/photos/${photoId}/file`, { responseType: 'blob' })).data,
   deleteUserPhoto: async (photoId: string) => (await apiClient.delete(`/user/photos/${photoId}`)).data,
@@ -295,13 +453,15 @@ export const api = {
   adminUpdateUserRole: async (id: string, role: UserRole) =>
     (await apiClient.patch<AuthUser>(`/admin/users/${id}/role`, { role })).data,
   adminGuests: async () => (await apiClient.get<AdminGuestActivity[]>('/admin/guests')).data,
-  adminInspections: async (params?: { page?: number; page_size?: number }) =>
+  adminInspections: async (params?: { search?: string; status?: string; page?: number; page_size?: number }) =>
     (
       await apiClient.get<{ items: UserInspectionItem[]; total: number; page: number; page_size: number }>(
         '/admin/inspections',
         { params }
       )
     ).data,
+  adminInspection: async (id: string) =>
+    (await apiClient.get<UserInspectionItem>(`/admin/inspections/${id}`)).data,
   adminAnalytics: async () =>
     (
       await apiClient.get<{

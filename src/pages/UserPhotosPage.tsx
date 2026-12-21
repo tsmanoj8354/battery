@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Image as ImageIcon, Loader2, Trash2 } from 'lucide-react';
+import { Loader2, Trash2, Upload } from 'lucide-react';
 import { api, parseApiError } from '../services/api';
 import { EmptyDataPanel, ErrorStatePanel, LoadingStatePanel, ServiceStateNotice } from '../components/ServiceState';
 import type { UserPhotoRecord } from '../types/battguard';
@@ -38,7 +38,7 @@ const PrivatePhotoCard: React.FC<{
         {objectUrl ? (
           <img src={objectUrl} alt={photo.original_filename} className="w-full h-full object-cover" />
         ) : failed ? (
-          <span className="text-[11px] text-red-400">Unable to load private image</span>
+          <span className="text-[11px] text-red-400">Image unavailable</span>
         ) : (
           <Loader2 className="w-5 h-5 text-cyan-400 animate-spin" />
         )}
@@ -47,9 +47,9 @@ const PrivatePhotoCard: React.FC<{
         <div>
           <div className="font-medium text-slate-200 truncate">{photo.original_filename}</div>
           <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-            {photo.battery_serial ?? 'No serial'} · {(photo.file_size_bytes / 1024).toFixed(1)} KB
+            {photo.battery_serial ? `${photo.battery_serial} · ` : ''}
+            {(photo.file_size_bytes / 1024).toFixed(1)} KB
           </div>
-          <div className="text-[10px] font-mono text-slate-600 truncate mt-0.5">SHA-256: {photo.sha256.slice(0, 16)}…</div>
         </div>
         <div className="flex items-center justify-between pt-2 border-t border-[#18233A]">
           <span className="text-[11px] text-slate-500">{new Date(photo.created_at).toLocaleDateString()}</span>
@@ -70,9 +70,22 @@ const PrivatePhotoCard: React.FC<{
 
 export const UserPhotosPage: React.FC = () => {
   const queryClient = useQueryClient();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const query = useQuery({
     queryKey: ['user', 'photos'],
     queryFn: api.userPhotos,
+  });
+
+  const uploadMutation = useMutation({
+    mutationFn: (file: File) => {
+      const fd = new FormData();
+      fd.append('file', file);
+      return api.uploadUserPhoto(fd);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['user', 'photos'] });
+      void queryClient.invalidateQueries({ queryKey: ['user', 'dashboard'] });
+    },
   });
 
   const deleteMutation = useMutation({
@@ -83,7 +96,7 @@ export const UserPhotosPage: React.FC = () => {
     },
   });
 
-  if (query.isLoading) return <LoadingStatePanel label="Loading your private photos..." />;
+  if (query.isLoading) return <LoadingStatePanel label="Loading photos..." />;
   if (query.isError) {
     const parsed = parseApiError(query.error);
     return parsed.isNetworkError ? (
@@ -97,22 +110,41 @@ export const UserPhotosPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-slate-100">My Photos</h1>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Photos are fetched via authenticated proxy endpoints and are never exposed on public static URLs.
-          </p>
+          <p className="text-xs text-slate-400 mt-0.5">Battery images saved under your account.</p>
         </div>
-        <ImageIcon className="w-5 h-5 text-cyan-400" />
+        <div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) uploadMutation.mutate(file);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            disabled={uploadMutation.isPending}
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 rounded-md"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            {uploadMutation.isPending ? 'Uploading...' : 'Upload Photo'}
+          </button>
+        </div>
       </div>
 
-      {deleteMutation.isError && (
-        <ErrorStatePanel message={parseApiError(deleteMutation.error).message} />
+      {(deleteMutation.isError || uploadMutation.isError) && (
+        <ErrorStatePanel message={parseApiError(uploadMutation.error ?? deleteMutation.error).message} />
       )}
 
       {photos.length === 0 ? (
-        <EmptyDataPanel message="No private photos have been saved to your account yet. Run an authenticated scan to store images here." />
+        <EmptyDataPanel message="No photos saved yet." />
       ) : (
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {photos.map((photo) => (

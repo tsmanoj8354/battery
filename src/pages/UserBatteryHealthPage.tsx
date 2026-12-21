@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BatteryCharging, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { api, parseApiError } from '../services/api';
 import { EmptyDataPanel, ErrorStatePanel, LoadingStatePanel, ServiceStateNotice } from '../components/ServiceState';
 
@@ -42,7 +42,7 @@ export const UserBatteryHealthPage: React.FC = () => {
     e.preventDefault();
     setFormError(null);
     if (!batterySerial.trim() || !measurementSource.trim()) {
-      setFormError('Battery serial and actual measurement source/instrument are required.');
+      setFormError('Battery serial and measurement source are required.');
       return;
     }
     const parseOpt = (val: string) => (val.trim() === '' ? null : Number(val));
@@ -72,19 +72,13 @@ export const UserBatteryHealthPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-100">Battery Health Log</h1>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Record real measured telemetry from your BMS or bench instruments. BattGuard Edge never estimates or fabricates
-            voltage, temperature, SOC, or SOH values.
-          </p>
-        </div>
-        <BatteryCharging className="w-5 h-5 text-cyan-400" />
+      <div>
+        <h1 className="text-xl font-semibold text-slate-100">Battery Health</h1>
+        <p className="text-xs text-slate-400 mt-0.5">Record and review battery measurements.</p>
       </div>
 
       <form onSubmit={handleSubmit} className="bg-[#0D1422] border border-[#1E2B45] rounded-lg p-5 space-y-4 text-xs">
-        <h2 className="text-sm font-semibold text-slate-100">Log Verified Measurement</h2>
+        <h2 className="text-sm font-semibold text-slate-100">Log Measurement</h2>
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           <div>
             <label className="block text-slate-400 mb-1">Battery Serial *</label>
@@ -98,13 +92,13 @@ export const UserBatteryHealthPage: React.FC = () => {
             />
           </div>
           <div>
-            <label className="block text-slate-400 mb-1">Measurement Source / Tool *</label>
+            <label className="block text-slate-400 mb-1">Measurement Source *</label>
             <input
               type="text"
               required
               value={measurementSource}
               onChange={(e) => setMeasurementSource(e.target.value)}
-              placeholder="e.g. Fluke 87V / BMS CAN"
+              placeholder="e.g. Multimeter / BMS"
               className="w-full px-3 py-2 bg-[#0A101D] border border-[#253554] rounded-md text-slate-100"
             />
           </div>
@@ -184,14 +178,14 @@ export const UserBatteryHealthPage: React.FC = () => {
       </form>
 
       {records.length === 0 ? (
-        <EmptyDataPanel message="No measured battery health readings recorded yet. Enter real readings above to track battery health over time." />
+        <EmptyDataPanel message="No measurements recorded yet." />
       ) : (
         <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg overflow-x-auto">
           <table className="w-full text-xs text-left">
             <thead className="bg-[#0A101D] border-b border-[#1E2B45] text-[11px] uppercase font-mono text-slate-400">
               <tr>
-                <th className="px-4 py-3">Measured At</th>
-                <th className="px-4 py-3">Serial</th>
+                <th className="px-4 py-3">Date</th>
+                <th className="px-4 py-3">Battery Serial</th>
                 <th className="px-4 py-3">Voltage</th>
                 <th className="px-4 py-3">Temp</th>
                 <th className="px-4 py-3">Capacity</th>

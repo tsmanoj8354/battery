@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Download, FileText } from 'lucide-react';
+import { Download } from 'lucide-react';
 import { api, parseApiError } from '../services/api';
 import { EmptyDataPanel, ErrorStatePanel, LoadingStatePanel, ServiceStateNotice } from '../components/ServiceState';
 
@@ -33,7 +33,7 @@ export const UserReportsPage: React.FC = () => {
     }
   };
 
-  if (query.isLoading) return <LoadingStatePanel label="Loading your PDF reports..." />;
+  if (query.isLoading) return <LoadingStatePanel label="Loading reports..." />;
   if (query.isError) {
     const parsed = parseApiError(query.error);
     return parsed.isNetworkError ? (
@@ -47,20 +47,15 @@ export const UserReportsPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-100">My Reports</h1>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Download real PDF inspection reports generated for your saved battery scans.
-          </p>
-        </div>
-        <FileText className="w-5 h-5 text-cyan-400" />
+      <div>
+        <h1 className="text-xl font-semibold text-slate-100">My Reports</h1>
+        <p className="text-xs text-slate-400 mt-0.5">Download PDF reports for your saved inspections.</p>
       </div>
 
       {downloadError && <ErrorStatePanel message={downloadError} />}
 
       {reports.length === 0 ? (
-        <EmptyDataPanel message="No PDF inspection reports exist for your account yet." />
+        <EmptyDataPanel message="No reports generated yet." />
       ) : (
         <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg overflow-x-auto">
           <table className="w-full text-xs text-left">
@@ -68,10 +63,8 @@ export const UserReportsPage: React.FC = () => {
               <tr>
                 <th className="px-4 py-3">Report Number</th>
                 <th className="px-4 py-3">Title</th>
-                <th className="px-4 py-3">Verdict</th>
-                <th className="px-4 py-3">Size</th>
-                <th className="px-4 py-3">SHA-256</th>
-                <th className="px-4 py-3">Created</th>
+                <th className="px-4 py-3">Final Result</th>
+                <th className="px-4 py-3">Date</th>
                 <th className="px-4 py-3 text-right">Download</th>
               </tr>
             </thead>
@@ -93,8 +86,6 @@ export const UserReportsPage: React.FC = () => {
                       {report.overall_status}
                     </span>
                   </td>
-                  <td className="px-4 py-3 font-mono text-slate-400">{(report.file_size_bytes / 1024).toFixed(1)} KB</td>
-                  <td className="px-4 py-3 font-mono text-slate-500">{report.sha256.slice(0, 12)}…</td>
                   <td className="px-4 py-3 text-slate-400 whitespace-nowrap">
                     {new Date(report.created_at).toLocaleString()}
                   </td>

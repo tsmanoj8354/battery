@@ -35,7 +35,7 @@ export const UserSettingsPage: React.FC = () => {
       await api.mfaEnable(code.trim());
       setMfaSetup(null);
       setCode('');
-      setMessage('Two-factor authentication (TOTP) is now enabled on your account.');
+      setMessage('Two-factor authentication is enabled.');
       await refreshUserProfile();
     } catch (err) {
       setError(parseApiError(err).message);
@@ -53,7 +53,7 @@ export const UserSettingsPage: React.FC = () => {
     <div className="max-w-2xl space-y-6">
       <div>
         <h1 className="text-xl font-semibold text-slate-100">Account Settings</h1>
-        <p className="text-xs text-slate-400 mt-0.5">Manage security controls and active session preferences.</p>
+        <p className="text-xs text-slate-400 mt-0.5">Manage security and session preferences.</p>
       </div>
 
       <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg p-5 space-y-4 text-xs">
@@ -61,10 +61,10 @@ export const UserSettingsPage: React.FC = () => {
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
               <ShieldCheck className="w-4 h-4 text-cyan-400" />
-              Two-Factor Authentication (TOTP)
+              Two-Factor Authentication
             </div>
             <p className="text-slate-400 leading-relaxed">
-              Add an extra verification step using any RFC 6238 authenticator app (Google Authenticator, Authy, 1Password).
+              Add an authenticator code requirement when signing in.
             </p>
           </div>
           <span
@@ -72,7 +72,7 @@ export const UserSettingsPage: React.FC = () => {
               user?.mfa_enabled ? 'text-emerald-400' : 'text-slate-400'
             }`}
           >
-            {user?.mfa_enabled ? 'ENABLED' : 'NOT ENABLED'}
+            {user?.mfa_enabled ? 'ENABLED' : 'OFF'}
           </span>
         </div>
 
@@ -84,20 +84,20 @@ export const UserSettingsPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-4 py-2 font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 rounded-md"
           >
             <KeyRound className="w-3.5 h-3.5" />
-            Set Up Authenticator App
+            Set Up Authenticator
           </button>
         )}
 
         {mfaSetup && (
           <form onSubmit={enableMfa} className="space-y-3 p-4 bg-[#0A101D] border border-[#253554] rounded-md">
             <div className="space-y-1">
-              <div className="text-slate-300 font-medium">1. Add this secret key to your authenticator app:</div>
+              <div className="text-slate-300 font-medium">1. Add this setup key to your authenticator app:</div>
               <div className="p-2 bg-[#070B14] border border-[#1E2B45] rounded font-mono text-cyan-300 select-all break-all">
                 {mfaSetup.secret}
               </div>
             </div>
             <div>
-              <label className="block text-slate-300 font-medium mb-1">2. Enter the 6-digit verification code:</label>
+              <label className="block text-slate-300 font-medium mb-1">2. Enter the 6-digit code:</label>
               <input
                 type="text"
                 inputMode="numeric"
@@ -113,7 +113,7 @@ export const UserSettingsPage: React.FC = () => {
               disabled={busy || code.length !== 6}
               className="px-4 py-2 font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 disabled:opacity-40 rounded"
             >
-              Verify & Enable MFA
+              Verify & Enable
             </button>
           </form>
         )}
@@ -130,7 +130,7 @@ export const UserSettingsPage: React.FC = () => {
       <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg p-5 flex items-center justify-between gap-4 text-xs">
         <div>
           <div className="text-sm font-semibold text-slate-100">Sign Out</div>
-          <p className="text-slate-400 mt-0.5">Revoke your current refresh cookie and clear your in-memory access token.</p>
+          <p className="text-slate-400 mt-0.5">End your current session on this device.</p>
         </div>
         <button
           type="button"
@@ -138,7 +138,7 @@ export const UserSettingsPage: React.FC = () => {
           className="inline-flex items-center gap-1.5 px-4 py-2 font-medium text-red-300 bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 rounded-md"
         >
           <LogOut className="w-3.5 h-3.5" />
-          Logout
+          Sign Out
         </button>
       </div>
     </div>

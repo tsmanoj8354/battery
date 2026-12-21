@@ -36,7 +36,7 @@ export const AdminStationsPage: React.FC = () => {
           Inspection Stations
         </h2>
         {stations.length === 0 ? (
-          <EmptyDataPanel message="No inspection stations are registered in PostgreSQL yet." />
+          <EmptyDataPanel message="No inspection stations registered yet." />
         ) : (
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {stations.map((s) => (
@@ -61,7 +61,7 @@ export const AdminStationsPage: React.FC = () => {
           AI Worker Devices
         </h2>
         {workers.length === 0 ? (
-          <EmptyDataPanel message="No remote AI worker devices have checked in yet." />
+          <EmptyDataPanel message="No worker devices have checked in yet." />
         ) : (
           <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg overflow-x-auto">
             <table className="w-full text-xs text-left">

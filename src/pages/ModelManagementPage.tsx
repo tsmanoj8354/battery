@@ -55,15 +55,14 @@ export const ModelManagementPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <div>
-        <h2 className="text-2xl font-semibold text-slate-100">Model Management & ONNX</h2>
+        <h2 className="text-2xl font-semibold text-slate-100">Model Management</h2>
         <p className="text-xs text-slate-400 mt-1">
-          Registry backed by PostgreSQL & persistent model artifacts. Deployment activates only after ONNX Runtime verifies valid CPU inference outputs.
+          Manage trained model versions, validation artifacts, and active deployments.
         </p>
       </div>
 
       {!backendOnline && (
         <ServiceStateNotice
-          missingRequirement="Connect the FastAPI backend to export weights to ONNX, validate inference outputs, activate models, or roll back deployments."
           onRetry={() => void modelsQuery.refetch()}
         />
       )}

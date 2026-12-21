@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Save, UserCircle2 } from 'lucide-react';
+import { CheckCircle2, Save } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api, parseApiError } from '../services/api';
 
@@ -42,18 +42,15 @@ export const UserProfilePage: React.FC = () => {
 
   return (
     <div className="max-w-2xl space-y-5">
-      <div className="flex items-center gap-3">
-        <UserCircle2 className="w-6 h-6 text-cyan-400" />
-        <div>
-          <h1 className="text-xl font-semibold text-slate-100">My Profile</h1>
-          <p className="text-xs text-slate-400">Update your personal contact and organization metadata.</p>
-        </div>
+      <div>
+        <h1 className="text-xl font-semibold text-slate-100">My Profile</h1>
+        <p className="text-xs text-slate-400 mt-0.5">Manage your personal account information.</p>
       </div>
 
       <form onSubmit={handleSubmit} className="bg-[#0D1422] border border-[#1E2B45] rounded-lg p-5 space-y-4 text-xs">
         <div className="grid sm:grid-cols-2 gap-4">
           <div className="sm:col-span-2">
-            <label className="block text-slate-400 mb-1">Email Address (read-only)</label>
+            <label className="block text-slate-400 mb-1">Email Address</label>
             <input
               type="email"
               readOnly
@@ -90,15 +87,9 @@ export const UserProfilePage: React.FC = () => {
             />
           </div>
           <div>
-            <label className="block text-slate-400 mb-1">Role</label>
-            <div className="px-3 py-2 font-mono bg-[#070B14] border border-[#1E2B45] rounded-md text-cyan-300">
+            <label className="block text-slate-400 mb-1">Account Role</label>
+            <div className="px-3 py-2 bg-[#070B14] border border-[#1E2B45] rounded-md text-cyan-300">
               {user?.role}
-            </div>
-          </div>
-          <div>
-            <label className="block text-slate-400 mb-1">Operator Code</label>
-            <div className="px-3 py-2 font-mono bg-[#070B14] border border-[#1E2B45] rounded-md text-slate-300">
-              {user?.operator_code}
             </div>
           </div>
         </div>
@@ -107,7 +98,7 @@ export const UserProfilePage: React.FC = () => {
         {saved && (
           <div className="flex items-center gap-1.5 text-emerald-400">
             <CheckCircle2 className="w-4 h-4" />
-            Profile saved successfully.
+            Profile saved.
           </div>
         )}
 

@@ -41,7 +41,7 @@ export const ResetPasswordPage: React.FC = () => {
         <div className="space-y-1">
           <h1 className="text-lg font-semibold text-slate-100">Set New Password</h1>
           <p className="text-xs text-slate-400">
-            Provide your password reset token and choose a strong new password (10+ characters, mixed case, digit, symbol).
+            Enter your reset token and choose a new password (at least 10 characters with mixed case, number, and symbol).
           </p>
         </div>
 
@@ -49,13 +49,13 @@ export const ResetPasswordPage: React.FC = () => {
           <div className="space-y-4">
             <div className="p-3.5 rounded-md bg-emerald-500/10 border border-emerald-500/35 text-xs text-emerald-200 flex items-start gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-              <span>Password updated successfully. All prior active sessions have been revoked.</span>
+              <span>Password updated. You can now sign in with your new password.</span>
             </div>
             <Link
               to="/login"
               className="block w-full text-center py-2.5 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded-md"
             >
-              Sign In with New Password
+              Sign In
             </Link>
           </div>
         ) : (

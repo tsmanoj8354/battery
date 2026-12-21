@@ -52,15 +52,14 @@ export const SopWorkflowPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <div>
-        <h2 className="text-2xl font-semibold text-slate-100">SOP Workflow State Machine</h2>
+        <h2 className="text-2xl font-semibold text-slate-100">SOP Workflow</h2>
         <p className="text-xs text-slate-400 mt-1">
-          Enforces version-controlled assembly sequence interlocks, polarity/missing-component blocks, and authorized exception logging on the server.
+          Assembly sequence checks, polarity blocks, and supervisor exception approvals.
         </p>
       </div>
 
       {!backendOnline && (
         <ServiceStateNotice
-          missingRequirement="SOP definitions and step interlock evaluations are served from PostgreSQL via GET /api/sop and POST /api/sop/verify-step."
           onRetry={() => void sopQuery.refetch()}
         />
       )}
@@ -116,7 +115,7 @@ export const SopWorkflowPage: React.FC = () => {
         !sopQuery.isLoading &&
         !sopQuery.isError && (
           <EmptyDataPanel
-            message="Seed or import a version-controlled SOP configuration into PostgreSQL to activate sequence interlocks."
+            message="No SOP workflow configurations available."
           />
         )
       )}

@@ -42,7 +42,7 @@ export const AdminUsersPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold text-slate-100">User Management</h1>
-          <p className="text-xs text-slate-400 mt-0.5">Search accounts, manage active status, and assign RBAC roles.</p>
+          <p className="text-xs text-slate-400 mt-0.5">Search accounts, manage status, and assign roles.</p>
         </div>
         <div className="relative min-w-[240px]">
           <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
@@ -63,7 +63,7 @@ export const AdminUsersPage: React.FC = () => {
       {query.isLoading ? (
         <LoadingStatePanel label="Loading users..." />
       ) : users.length === 0 ? (
-        <EmptyDataPanel message="No registered users match your current filter." />
+        <EmptyDataPanel message="No users match your current filter." />
       ) : (
         <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg overflow-x-auto">
           <table className="w-full text-xs text-left">

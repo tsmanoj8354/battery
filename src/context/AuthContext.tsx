@@ -42,11 +42,14 @@ interface AuthContextValue {
   isAdmin: boolean;
   isLoading: boolean;
   bootstrapRequired: boolean;
+  firstRunClaimAvailable: boolean;
   selfRegistrationEnabled: boolean;
   adminConfigured: boolean;
   adminMfaRequired: boolean;
   authBackendOnline: boolean;
+  authStatusKind: 'checking' | 'online' | 'backend_unavailable' | 'database_unavailable';
   authError: string | null;
+  authDiagnostic: string | null;
   sessionExpiredNotice: boolean;
   clearSessionExpiredNotice: () => void;
   // Ephemeral guest scan reference kept strictly in memory for optional post-login explicit save
@@ -65,11 +68,14 @@ interface AuthContextValue {
     employee_id?: string;
     accept_terms: boolean;
   }) => Promise<string>;
+  bootstrapAdminSetupMfa: (email: string) => Promise<{ secret: string; otpauth_uri: string; enrollment_token: string }>;
   bootstrapAdmin: (payload: {
     email: string;
     full_name: string;
-    operator_code: string;
+    operator_code?: string;
     password: string;
+    enrollment_token?: string;
+    mfa_code?: string;
   }) => Promise<AuthUser>;
   logout: () => Promise<void>;
   can: (permission: Permission) => boolean;
@@ -81,11 +87,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [bootstrapRequired, setBootstrapRequired] = useState(false);
+  const [firstRunClaimAvailable, setFirstRunClaimAvailable] = useState(false);
   const [adminConfigured, setAdminConfigured] = useState(true);
   const [adminMfaRequired, setAdminMfaRequired] = useState(false);
   const [selfRegistrationEnabled, setSelfRegistrationEnabled] = useState(true);
   const [authBackendOnline, setAuthBackendOnline] = useState(false);
+  const [authStatusKind, setAuthStatusKind] = useState<
+    'checking' | 'online' | 'backend_unavailable' | 'database_unavailable'
+  >('checking');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authDiagnostic, setAuthDiagnostic] = useState<string | null>(null);
   const [sessionExpiredNotice, setSessionExpiredNotice] = useState(false);
   const [pendingGuestScan, setPendingGuestScan] = useState<GuestScanResponse | null>(null);
 
@@ -100,11 +111,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const refreshAuthStatus = useCallback(async () => {
     setIsLoading(true);
+    setAuthStatusKind('checking');
     setAuthError(null);
+    setAuthDiagnostic(null);
+
+    // Step 1: Perform a real backend health check to distinguish API offline vs DB offline
+    try {
+      const h = await api.health();
+      if (!h || typeof h !== 'object' || h.status !== 'ok') {
+        throw new Error('Backend health check returned an invalid response. Verify VITE_API_BASE_URL.');
+      }
+    } catch (healthErr) {
+      const parsedHealth = parseApiError(healthErr);
+      setAuthBackendOnline(false);
+      setAuthStatusKind('backend_unavailable');
+      setAuthError(parsedHealth.message);
+      setAuthDiagnostic(parsedHealth.diagnostic ?? null);
+      setIsLoading(false);
+      return;
+    }
+
+    // Step 2: Check authentication & database readiness
     try {
       const status = await api.authStatus();
+      if (!status || typeof status !== 'object' || typeof status.bootstrap_required !== 'boolean') {
+        throw new Error('Authentication status endpoint returned an invalid response. Verify VITE_API_BASE_URL.');
+      }
+      if (status.database_connected === false) {
+        setAuthBackendOnline(true);
+        setAuthStatusKind('database_unavailable');
+        setAuthError('Database unavailable. Check Neon PostgreSQL connectivity and click Retry.');
+        setAuthDiagnostic('DATABASE_DISCONNECTED · GET /api/auth/status');
+        return;
+      }
       setAuthBackendOnline(true);
+      setAuthStatusKind('online');
       setBootstrapRequired(status.bootstrap_required);
+      setFirstRunClaimAvailable(Boolean(status.first_run_claim_available ?? status.bootstrap_required));
       setAdminConfigured(status.admin_configured ?? !status.bootstrap_required);
       setAdminMfaRequired(Boolean(status.admin_mfa_required));
       setSelfRegistrationEnabled(status.self_registration_enabled);
@@ -118,8 +161,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     } catch (err) {
       const parsed = parseApiError(err);
-      setAuthBackendOnline(false);
+      const isDbDown = parsed.category === 'database_unavailable' || parsed.status === 503;
+      setAuthBackendOnline(isDbDown);
+      setAuthStatusKind(isDbDown ? 'database_unavailable' : 'backend_unavailable');
       setAuthError(parsed.message);
+      setAuthDiagnostic(parsed.diagnostic ?? null);
     } finally {
       setIsLoading(false);
     }
@@ -168,12 +214,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     []
   );
 
+  const bootstrapAdminSetupMfa = useCallback(async (email: string) => {
+    return api.bootstrapAdminSetupMfa(email);
+  }, []);
+
   const bootstrapAdmin = useCallback(
-    async (payload: { email: string; full_name: string; operator_code: string; password: string }) => {
+    async (payload: {
+      email: string;
+      full_name: string;
+      operator_code?: string;
+      password: string;
+      enrollment_token?: string;
+      mfa_code?: string;
+    }) => {
       const res = await api.bootstrapAdmin(payload);
       setAccessToken(res.access_token);
       setUser(res.user);
       setBootstrapRequired(false);
+      setFirstRunClaimAvailable(false);
       setAdminConfigured(true);
       setSessionExpiredNotice(false);
       return res.user;
@@ -208,11 +266,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isAdmin: user?.role === 'Administrator',
         isLoading,
         bootstrapRequired,
+        firstRunClaimAvailable,
         selfRegistrationEnabled,
         adminConfigured,
         adminMfaRequired,
         authBackendOnline,
+        authStatusKind,
         authError,
+        authDiagnostic,
         sessionExpiredNotice,
         clearSessionExpiredNotice: () => setSessionExpiredNotice(false),
         pendingGuestScan,
@@ -222,6 +283,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         login,
         adminLogin,
         register,
+        bootstrapAdminSetupMfa,
         bootstrapAdmin,
         logout,
         can,

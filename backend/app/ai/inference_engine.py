@@ -5,6 +5,8 @@ Never returns fabricated detections: raises RuntimeError if no valid model artif
 
 from __future__ import annotations
 
+import ast
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,84 @@ CLASS_NAMES = [
     "Missing Component",
 ]
 
+DEFECT_KEYWORDS = (
+    "pinhole",
+    "surface_crack",
+    "surface crack",
+    "delamination",
+    "indentation",
+    "leakage",
+    "squeeze",
+    "blue film",
+    "incorrect orientation",
+    "missing component",
+    "crack",
+    "scratch",
+    "defect",
+    "dent",
+    "rupture",
+    "damaged",
+    "abnormal",
+)
+
+
+def is_defect_class(class_name: str) -> bool:
+    norm = (class_name or "").strip().lower().replace("-", " ")
+    return any(kw in norm for kw in DEFECT_KEYWORDS)
+
+
+def _default_class_map() -> dict[int, str]:
+    return {idx: name for idx, name in enumerate(CLASS_NAMES)}
+
+
+def _normalize_names_mapping(raw: Any) -> dict[int, str] | None:
+    if raw is None:
+        return None
+    parsed: Any = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            try:
+                parsed = ast.literal_eval(text)
+            except Exception:
+                return None
+
+    if isinstance(parsed, list):
+        return {idx: str(name) for idx, name in enumerate(parsed)}
+    if isinstance(parsed, dict):
+        out: dict[int, str] = {}
+        for k, v in parsed.items():
+            try:
+                out[int(k)] = str(v)
+            except (TypeError, ValueError):
+                continue
+        return out or None
+    return None
+
+
+def _load_sidecar_names(model_path: Path) -> dict[int, str] | None:
+    candidates = [
+        model_path.with_suffix(".meta.json"),
+        model_path.parent / "dataset_class_mapping.json",
+    ]
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        try:
+            payload = json.loads(candidate.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(payload, dict):
+            for key in ("names", "classes", "model_classes"):
+                mapping = _normalize_names_mapping(payload.get(key))
+                if mapping:
+                    return mapping
+    return None
+
 
 class InferenceEngine:
     def __init__(self) -> None:
@@ -33,6 +113,7 @@ class InferenceEngine:
         self.active_model_version: str | None = None
         self.active_backend: str | None = None  # 'ultralytics' | 'onnxruntime'
         self.load_error: str | None = None
+        self.class_names: dict[int, str] = _default_class_map()
 
     @property
     def is_loaded(self) -> bool:
@@ -55,9 +136,11 @@ class InferenceEngine:
 
         onnx_cfg = (settings.default_onnx_model_path or "").strip()
         yolo_cfg = (settings.default_yolo_model_path or "").strip()
-        has_configured_file = bool(
-            (onnx_cfg and Path(onnx_cfg).is_file()) or (yolo_cfg and Path(yolo_cfg).is_file())
-        )
+        onnx_exists = bool(onnx_cfg and Path(onnx_cfg).is_file())
+        yolo_exists = bool(yolo_cfg and Path(yolo_cfg).is_file())
+        has_configured_file = onnx_exists or yolo_exists
+        configured_missing = bool((onnx_cfg and not onnx_exists) or (yolo_cfg and not yolo_exists))
+
         models_dir = Path(settings.models_dir)
         weights_found = False
         try:
@@ -77,10 +160,11 @@ class InferenceEngine:
             label = "AI MODEL ERROR"
             status_code = "error"
             detail = self.load_error
-        elif (onnx_cfg or yolo_cfg) and not has_configured_file:
-            label = "MODEL NOT CONFIGURED"
-            status_code = "not_configured"
-            detail = "MODEL NOT CONFIGURED — Configured model path does not exist on server storage."
+        elif configured_missing and not weights_found:
+            missing_name = Path(onnx_cfg or yolo_cfg).name
+            label = "MODEL NOT FOUND"
+            status_code = "model_not_found"
+            detail = f"MODEL NOT FOUND — Configured model file does not exist on server storage: {missing_name}"
         elif weights_found:
             label = "MODEL NOT CONFIGURED"
             status_code = "not_configured"
@@ -97,6 +181,7 @@ class InferenceEngine:
             "detail": detail,
             "backend": self.active_backend,
             "active_model_version": self.active_model_version,
+            "active_classes": [self.class_names[k] for k in sorted(self.class_names)] if self.is_loaded else [],
             "onnx_runtime_available": onnx_installed,
             "ultralytics_available": ultralytics_installed,
             "weights_on_disk": has_configured_file or weights_found,
@@ -105,13 +190,16 @@ class InferenceEngine:
     def load_ultralytics(self, weights_path: str, version: str) -> None:
         path = Path(weights_path)
         if not path.is_file():
-            self.load_error = f"YOLO weights file not found: {path.name}"
+            self.load_error = f"MODEL NOT FOUND — YOLO weights file not found: {path.name}"
             raise FileNotFoundError(f"YOLO weights file not found: {weights_path}")
         try:
             from ultralytics import YOLO  # lazy import
 
-            self._yolo_model = YOLO(str(path))
+            model = YOLO(str(path))
+            names = _normalize_names_mapping(getattr(model, "names", None)) or _load_sidecar_names(path)
+            self._yolo_model = model
             self._onnx_session = None
+            self.class_names = names or _default_class_map()
             self.active_model_version = version
             self.active_backend = "ultralytics"
             self.load_error = None
@@ -122,15 +210,26 @@ class InferenceEngine:
     def load_onnx(self, onnx_path: str, version: str) -> None:
         path = Path(onnx_path)
         if not path.is_file():
-            self.load_error = f"ONNX artifact not found: {path.name}"
+            self.load_error = f"MODEL NOT FOUND — ONNX artifact not found: {path.name}"
             raise FileNotFoundError(f"ONNX artifact not found: {onnx_path}")
         try:
             import onnxruntime as ort
 
             sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
             self.verify_onnx_session(sess)
+            names = None
+            try:
+                meta = sess.get_modelmeta()
+                if meta and getattr(meta, "custom_metadata_map", None):
+                    names = _normalize_names_mapping(meta.custom_metadata_map.get("names"))
+            except Exception:
+                names = None
+            if not names:
+                names = _load_sidecar_names(path)
+
             self._onnx_session = sess
             self._yolo_model = None
+            self.class_names = names or _default_class_map()
             self.active_model_version = version
             self.active_backend = "onnxruntime"
             self.load_error = None
@@ -168,12 +267,12 @@ class InferenceEngine:
         if self._yolo_model is not None:
             results = self._yolo_model.predict(image_bgr, conf=threshold, verbose=False)
             for res in results:
-                names = res.names or {}
+                names = _normalize_names_mapping(getattr(res, "names", None)) or self.class_names
                 for box in res.boxes:
                     xyxy = box.xyxy[0].tolist()
                     cls_id = int(box.cls[0].item())
                     conf = float(box.conf[0].item())
-                    cls_name = str(names.get(cls_id, CLASS_NAMES[cls_id] if cls_id < len(CLASS_NAMES) else f"class_{cls_id}"))
+                    cls_name = str(names.get(cls_id, self.class_names.get(cls_id, f"class_{cls_id}")))
                     detections.append(
                         {
                             "class_id": cls_id,
@@ -189,7 +288,7 @@ class InferenceEngine:
                         }
                     )
         else:
-            # ONNX Runtime CPU preprocessing (letterbox resize to model input)
+            # ONNX Runtime CPU preprocessing (resize to model input)
             inp = self._onnx_session.get_inputs()[0]
             _, _, ih, iw = [d if isinstance(d, int) and d > 0 else 640 for d in inp.shape]
             resized = cv2.resize(image_bgr, (iw, ih))
@@ -234,7 +333,7 @@ class InferenceEngine:
                         detections.append(
                             {
                                 "class_id": cls_id,
-                                "class_name": CLASS_NAMES[cls_id] if cls_id < len(CLASS_NAMES) else f"class_{cls_id}",
+                                "class_name": self.class_names.get(cls_id, f"class_{cls_id}"),
                                 "confidence": conf,
                                 "bbox_xyxy_norm": [
                                     round(px1 / w, 5),

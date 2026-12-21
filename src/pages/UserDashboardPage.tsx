@@ -2,7 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Camera, CheckCircle2, FileCheck2, FileText, Image as ImageIcon, UploadCloud, XCircle } from 'lucide-react';
+import { Camera, CheckCircle2, FileCheck2, Percent, UploadCloud, XCircle } from 'lucide-react';
 import { api, parseApiError } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { EmptyDataPanel, ErrorStatePanel, LoadingStatePanel, ServiceStateNotice } from '../components/ServiceState';
@@ -14,7 +14,7 @@ export const UserDashboardPage: React.FC = () => {
     queryFn: api.userDashboard,
   });
 
-  if (query.isLoading) return <LoadingStatePanel label="Loading your personal dashboard..." />;
+  if (query.isLoading) return <LoadingStatePanel label="Loading dashboard..." />;
   if (query.isError) {
     const parsed = parseApiError(query.error);
     return parsed.isNetworkError ? (
@@ -27,12 +27,14 @@ export const UserDashboardPage: React.FC = () => {
   const data = query.data;
   if (!data) return null;
 
+  const defectRate =
+    data.total_scans > 0 ? `${((data.failed_inspections / data.total_scans) * 100).toFixed(1)}%` : '0.0%';
+
   const kpis = [
-    { label: 'Total Scans', value: data.total_scans, icon: FileCheck2, tone: 'text-cyan-400' },
+    { label: 'Total Inspections', value: data.total_scans, icon: FileCheck2, tone: 'text-cyan-400' },
     { label: 'Passed Inspections', value: data.successful_inspections, icon: CheckCircle2, tone: 'text-emerald-400' },
     { label: 'Failed Inspections', value: data.failed_inspections, icon: XCircle, tone: 'text-red-400' },
-    { label: 'Saved Photos', value: data.photos_count, icon: ImageIcon, tone: 'text-sky-400' },
-    { label: 'PDF Reports', value: data.reports_count, icon: FileText, tone: 'text-amber-400' },
+    { label: 'Defect Rate', value: defectRate, icon: Percent, tone: 'text-amber-400' },
   ];
 
   return (
@@ -40,9 +42,7 @@ export const UserDashboardPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold text-slate-100">Welcome back, {user?.full_name}</h1>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Personal inspection summary, private photo storage, and downloadable PDF verification reports.
-          </p>
+          <p className="text-xs text-slate-400 mt-0.5">Inspection overview and recent results.</p>
         </div>
         <div className="flex items-center gap-2.5">
           <Link
@@ -62,7 +62,7 @@ export const UserDashboardPage: React.FC = () => {
         </div>
       </div>
 
-      <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-4">
+      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {kpis.map((kpi) => {
           const Icon = kpi.icon;
           return (
@@ -79,9 +79,9 @@ export const UserDashboardPage: React.FC = () => {
 
       <div className="grid lg:grid-cols-12 gap-6">
         <div className="lg:col-span-7 bg-[#0D1422] border border-[#1E2B45] rounded-lg p-5 space-y-4">
-          <h2 className="text-sm font-semibold text-slate-100">My Inspection Trend</h2>
-          {data.trends.length === 0 ? (
-            <EmptyDataPanel message="Run your first authenticated battery scan to populate your personal inspection trend chart." />
+          <h2 className="text-sm font-semibold text-slate-100">Inspection Trends</h2>
+          {data.trends.length === 0 || data.trends.every((t) => t.passed === 0 && t.failed === 0 && t.hold === 0) ? (
+            <EmptyDataPanel message="No inspection trend data yet." />
           ) : (
             <div className="h-[260px]">
               <ResponsiveContainer width="100%" height="100%">
@@ -103,23 +103,23 @@ export const UserDashboardPage: React.FC = () => {
 
         <div className="lg:col-span-5 bg-[#0D1422] border border-[#1E2B45] rounded-lg p-5 space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-100">Recent Scans</h2>
+            <h2 className="text-sm font-semibold text-slate-100">Recent Inspections</h2>
             <Link to="/user/inspections" className="text-xs text-cyan-400 hover:text-cyan-300">
               View All
             </Link>
           </div>
           {data.recent_scans.length === 0 ? (
-            <EmptyDataPanel message="No personal scans have been saved to your account yet." />
+            <EmptyDataPanel message="No inspections recorded yet." />
           ) : (
             <div className="divide-y divide-[#18233A] border border-[#1E2B45] rounded-md overflow-hidden text-xs">
               {data.recent_scans.map((scan) => (
                 <div key={scan.id} className="p-3 bg-[#0A101D] flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="font-mono text-slate-200 truncate">
-                      {scan.battery_serial ?? 'Unspecified Serial'}
+                      {scan.battery_serial ?? scan.id.slice(0, 8)}
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      {new Date(scan.created_at).toLocaleString()} · {scan.inference_ms.toFixed(1)} ms
+                      {new Date(scan.created_at).toLocaleString()}
                     </div>
                   </div>
                   <span

@@ -40,7 +40,7 @@ from sqlalchemy import func, inspect as sa_inspect, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.ai.inference_engine import inference_engine
+from app.ai.inference_engine import inference_engine, is_defect_class
 from app.audit.hash_chain import append_audit_record, verify_audit_chain
 from app.core.config import settings
 from app.core.security import (
@@ -1522,9 +1522,10 @@ async def inspect_image(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     if not inference_engine.is_loaded:
+        model_info = inference_engine.get_status()
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="No YOLO/ONNX model is loaded. Train or activate a validated model before running inspection.",
+            detail=str(model_info.get("detail") or "MODEL NOT CONFIGURED — No YOLO/ONNX model is loaded."),
         )
 
     raw = await file.read()
@@ -1556,6 +1557,9 @@ async def inspect_image(
             ver_status = "LOW_CONFIDENCE"
             if overall_status == "PASS":
                 overall_status = "HOLD"
+        elif is_defect_class(p["class_name"]):
+            ver_status = "DEFECT_DETECTED"
+            overall_status = "FAIL"
         elif ver_status == "INCORRECT_ORIENTATION":
             overall_status = "FAIL"
 

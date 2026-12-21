@@ -68,6 +68,9 @@ export interface ReadinessResponse {
   ai_model_status?: 'ready' | 'not_configured' | 'error';
   ai_model_label?: string;
   active_model_version: string | null;
+  groq_vision_configured?: boolean;
+  groq_vision_accessible?: boolean;
+  groq_vision_model?: string | null;
   onnx_runtime_available: boolean;
   ultralytics_available?: boolean;
   cuda_available: boolean;
@@ -93,6 +96,9 @@ export interface SystemStatusResponse {
   database_config?: DatabaseConfigStatus;
   ai_model_ready: boolean;
   active_model_version: string | null;
+  groq_vision_configured?: boolean;
+  groq_vision_accessible?: boolean;
+  groq_vision_model?: string | null;
   onnx_runtime_available?: boolean;
   ultralytics_available?: boolean;
   ai_worker_online: boolean;
@@ -268,6 +274,8 @@ export interface InspectionResponse {
   aruco_markers_detected: number;
   homography_calibrated: boolean;
   overall_status: 'PASS' | 'FAIL' | 'HOLD';
+  polarity_status?: string | null;
+  orientation_summary?: string | null;
   detections: DetectionResult[];
   audit_hash: string | null;
   created_at: string;
@@ -355,10 +363,21 @@ export interface AuditVerificationReport {
   storage_note: string;
 }
 
+export type ApiErrorCategory =
+  | 'backend_unavailable'
+  | 'database_unavailable'
+  | 'invalid_credentials'
+  | 'unauthorized_admin'
+  | 'mfa_error'
+  | 'validation'
+  | 'server_error';
+
 export interface ApiErrorInfo {
   status: number | null;
   message: string;
   isNetworkError: boolean;
+  category?: ApiErrorCategory;
+  diagnostic?: string;
 }
 
 export interface GuestScanResponse {
@@ -460,6 +479,8 @@ export interface AdminDashboardData {
   active_users: number;
   guest_sessions: number;
   total_inspections: number;
+  passed_inspections?: number;
+  failed_inspections?: number;
   total_datasets: number;
   training_jobs: number;
   models_count: number;
@@ -495,3 +516,50 @@ export interface WorkerDeviceRecord {
   capabilities: Record<string, unknown>;
   last_heartbeat_at: string | null;
 }
+
+export type GroqInspectionStatus = 'POTENTIALLY_OK' | 'DEFECT_SUSPECTED' | 'NEEDS_REVIEW';
+export type GroqDefectSeverity = 'LOW' | 'MEDIUM' | 'HIGH' | 'UNKNOWN';
+export type GroqImageQuality = 'GOOD' | 'POOR';
+
+export interface GroqDetectedDefect {
+  name: string;
+  location: string;
+  explanation: string;
+  severity: GroqDefectSeverity;
+}
+
+export interface GroqBatteryAnalysisResult {
+  analysis_id: string;
+  provider: 'groq';
+  model: string;
+  verified_models: string[];
+  analyzed_at: string;
+  battery_serial: string | null;
+  inspection_status: GroqInspectionStatus;
+  inspection_summary: string;
+  detected_components: string[];
+  detected_defects: GroqDetectedDefect[];
+  recommendations: string[];
+  confidence: number | null;
+  image_quality: GroqImageQuality;
+  human_review_required: boolean;
+  human_review_reason: string;
+  inference_ms?: number;
+  saved_to_account?: boolean;
+  inspection_id?: string;
+  report_id?: string;
+  photo_id?: string;
+  report_pdf_url?: string;
+}
+
+export interface GroqVisionStatusResponse {
+  configured: boolean;
+  provider: 'groq';
+  api_endpoint: string;
+  models_endpoint: string;
+  accessible: boolean;
+  selected_model: string | null;
+  available_vision_models: string[];
+  detail: string;
+}
+

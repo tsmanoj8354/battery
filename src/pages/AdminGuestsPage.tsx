@@ -23,16 +23,16 @@ export const AdminGuestsPage: React.FC = () => {
     <div className="space-y-5">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-xl font-semibold text-slate-100">Guest Activity & Retention</h1>
+          <h1 className="text-xl font-semibold text-slate-100">Guest Activity</h1>
           <p className="text-xs text-slate-400 mt-0.5">
-            Anonymized temporary guest sessions only. Guest images are never attached to personal user records.
+            Temporary guest scanning sessions and cleanup status.
           </p>
         </div>
         <UserCheck className="w-5 h-5 text-cyan-400" />
       </div>
 
       {guests.length === 0 ? (
-        <EmptyDataPanel message="No guest scanning sessions have been recorded yet." />
+        <EmptyDataPanel message="No guest scanning sessions recorded yet." />
       ) : (
         <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg overflow-x-auto">
           <table className="w-full text-xs text-left">

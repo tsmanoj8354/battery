@@ -36,7 +36,7 @@ export const AdminAlertsPage: React.FC = () => {
       </div>
 
       {alerts.length === 0 ? (
-        <EmptyDataPanel message="No active or historical alerts are recorded." />
+        <EmptyDataPanel message="No alerts recorded." />
       ) : (
         <div className="space-y-3">
           {alerts.map((alert) => (

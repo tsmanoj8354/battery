@@ -16,24 +16,21 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { useStation } from '../context/StationContext';
-import { StatusLabel } from '../components/ServiceState';
 
 const USER_NAV = [
   { to: '/user/dashboard', label: 'Overview', icon: LayoutDashboard },
   { to: '/user/scan', label: 'Live Scan', icon: Camera },
   { to: '/user/scan?mode=upload', label: 'Upload & Scan', icon: UploadCloud },
-  { to: '/user/inspections', label: 'My Inspections', icon: FileCheck2 },
-  { to: '/user/photos', label: 'My Photos', icon: ImageIcon },
+  { to: '/user/inspections', label: 'Inspections', icon: FileCheck2 },
+  { to: '/user/photos', label: 'Photos', icon: ImageIcon },
   { to: '/user/battery-health', label: 'Battery Health', icon: BatteryCharging },
-  { to: '/user/reports', label: 'My Reports', icon: FileText },
-  { to: '/user/profile', label: 'My Profile', icon: UserCircle2 },
-  { to: '/user/settings', label: 'Account Settings', icon: Settings },
+  { to: '/user/reports', label: 'Reports', icon: FileText },
+  { to: '/user/profile', label: 'Profile', icon: UserCircle2 },
+  { to: '/user/settings', label: 'Settings', icon: Settings },
 ];
 
 export const UserLayout: React.FC = () => {
   const { user, logout, pendingGuestScan } = useAuth();
-  const { backendOnline } = useStation();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -51,7 +48,6 @@ export const UserLayout: React.FC = () => {
           </div>
           <div className="min-w-0">
             <div className="text-sm font-semibold text-slate-100 whitespace-nowrap">BattGuard Edge</div>
-            <div className="text-[10px] text-cyan-400 whitespace-nowrap">User Portal</div>
           </div>
         </Link>
         <button type="button" onClick={() => setMobileOpen(false)} className="lg:hidden p-1 text-slate-400">
@@ -87,7 +83,7 @@ export const UserLayout: React.FC = () => {
         {user && (
           <div className="px-2 py-1 text-xs leading-tight">
             <div className="font-medium text-slate-200 truncate">{user.full_name}</div>
-            <div className="text-[11px] font-mono text-slate-500 truncate">{user.email}</div>
+            <div className="text-[11px] text-slate-500 truncate">{user.email}</div>
           </div>
         )}
         <button
@@ -96,7 +92,7 @@ export const UserLayout: React.FC = () => {
           className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-red-300 bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 rounded-md"
         >
           <LogOut className="w-3.5 h-3.5" />
-          Logout
+          Sign Out
         </button>
       </div>
     </div>
@@ -123,27 +119,24 @@ export const UserLayout: React.FC = () => {
             >
               <Menu className="w-5 h-5" />
             </button>
-            <span className="text-sm font-medium text-slate-200">Personal Inspection Workspace</span>
+            <span className="text-sm font-medium text-slate-200">Inspection Workspace</span>
           </div>
 
-          <div className="flex items-center gap-3 text-xs">
-            <StatusLabel tone={backendOnline ? 'green' : 'red'} label={backendOnline ? 'API Connected' : 'API Offline'} />
-            <Link to="/public/scan" className="text-cyan-400 hover:text-cyan-300 whitespace-nowrap">
-              Open Common Scanner
-            </Link>
-          </div>
+          {user && (
+            <div className="text-xs text-slate-400 hidden sm:block truncate">{user.full_name}</div>
+          )}
         </header>
 
         {pendingGuestScan && (
           <div className="bg-cyan-950/35 border-b border-cyan-500/35 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-cyan-100">
-              You have a temporary guest scan from before signing in ({pendingGuestScan.overall_status}). It has NOT been saved automatically.
+              You have an unsaved scan from before signing in ({pendingGuestScan.overall_status}).
             </span>
             <Link
               to="/user/scan"
               className="px-3 py-1 font-medium text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded whitespace-nowrap"
             >
-              Review & Save to My Account
+              Review & Save
             </Link>
           </div>
         )}

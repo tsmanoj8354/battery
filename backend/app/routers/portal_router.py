@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.ai.inference_engine import inference_engine
+from app.ai.inference_engine import inference_engine, is_defect_class
 from app.audit.hash_chain import append_audit_record
 from app.core.config import settings
 from app.core.security import (
@@ -75,9 +75,10 @@ _calibrator = ArUcoFixtureCalibrator(settings.aruco_dict)
 def _run_real_inference_pipeline(raw: bytes) -> tuple[list[dict[str, Any]], float, int, bool, str, str, str]:
     """Executes actual YOLO/ONNX + ArUco orientation check; raises 503 if no model is loaded."""
     if not inference_engine.is_loaded:
+        model_info = inference_engine.get_status()
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="No YOLO/ONNX model is currently loaded on the backend. Train or activate a validated model first.",
+            detail=str(model_info.get("detail") or "MODEL NOT CONFIGURED — No YOLO/ONNX model is currently loaded."),
         )
 
     arr = np.frombuffer(raw, dtype=np.uint8)
@@ -91,6 +92,7 @@ def _run_real_inference_pipeline(raw: bytes) -> tuple[list[dict[str, Any]], floa
     enriched: list[dict[str, Any]] = []
     overall_status = "PASS"
     polarity_issues = 0
+    defect_count = 0
     for p in preds:
         meas = _calibrator.measure_component_orientation(
             image_bgr,
@@ -104,6 +106,10 @@ def _run_real_inference_pipeline(raw: bytes) -> tuple[list[dict[str, Any]], floa
             ver_status = "LOW_CONFIDENCE"
             if overall_status == "PASS":
                 overall_status = "HOLD"
+        elif is_defect_class(p["class_name"]):
+            ver_status = "DEFECT_DETECTED"
+            overall_status = "FAIL"
+            defect_count += 1
         elif ver_status == "INCORRECT_ORIENTATION":
             overall_status = "FAIL"
             if "terminal" in p["class_name"].lower() or "polarity" in p["class_name"].lower():
@@ -122,8 +128,15 @@ def _run_real_inference_pipeline(raw: bytes) -> tuple[list[dict[str, Any]], floa
             }
         )
 
-    polarity_status = "REVERSED" if polarity_issues > 0 else ("VERIFIED" if enriched else "NO_DETECTIONS")
-    orientation_summary = f"{len(enriched)} component(s) analyzed; ArUco markers={marker_count}; calibrated={calibrated}"
+    if not enriched:
+        polarity_status = "NO_DETECTIONS"
+        orientation_summary = f"No detected objects; ArUco markers={marker_count}; calibrated={calibrated}"
+    elif defect_count > 0:
+        polarity_status = "DEFECT_DETECTED"
+        orientation_summary = f"{defect_count} defect(s) flagged out of {len(enriched)} detection(s); ArUco markers={marker_count}"
+    else:
+        polarity_status = "REVERSED" if polarity_issues > 0 else "VERIFIED"
+        orientation_summary = f"{len(enriched)} detection(s) analyzed; ArUco markers={marker_count}; calibrated={calibrated}"
     return enriched, inference_ms, marker_count, calibrated, overall_status, polarity_status, orientation_summary
 
 

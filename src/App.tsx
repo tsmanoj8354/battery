@@ -40,7 +40,6 @@ import { AdminInspectionsPage } from './pages/AdminInspectionsPage';
 import { AdminRolesPage } from './pages/AdminRolesPage';
 import { AdminStationsPage } from './pages/AdminStationsPage';
 import { AdminUsersPage } from './pages/AdminUsersPage';
-import { ApiDocsPage } from './pages/ApiDocsPage';
 import { AuditTraceabilityPage } from './pages/AuditTraceabilityPage';
 import { DatasetManagementPage } from './pages/DatasetManagementPage';
 import { LiveInspectionPage } from './pages/LiveInspectionPage';
@@ -70,6 +69,7 @@ export default function App() {
               <Route element={<PublicLayout />}>
                 <Route path="/" element={<HomePage />} />
                 <Route path="/public/scan" element={<CommonScanPage />} />
+                <Route path="/ai-inspection" element={<CommonScanPage />} />
                 <Route path="/scan" element={<Navigate to="/public/scan" replace />} />
                 <Route path="/health" element={<SystemHealthPage />} />
                 <Route path="/login" element={<LoginPage />} />
@@ -91,6 +91,7 @@ export default function App() {
                 <Route index element={<Navigate to="/user/dashboard" replace />} />
                 <Route path="dashboard" element={<UserDashboardPage />} />
                 <Route path="scan" element={<CommonScanPage />} />
+                <Route path="ai-inspection" element={<CommonScanPage />} />
                 <Route path="inspections" element={<UserInspectionsPage />} />
                 <Route path="photos" element={<UserPhotosPage />} />
                 <Route path="battery-health" element={<UserBatteryHealthPage />} />
@@ -124,7 +125,7 @@ export default function App() {
                 <Route path="stations" element={<AdminStationsPage />} />
                 <Route path="health" element={<SystemHealthPage />} />
                 <Route path="roles" element={<AdminRolesPage />} />
-                <Route path="api-docs" element={<ApiDocsPage />} />
+                <Route path="api-docs" element={<Navigate to="/admin/health" replace />} />
                 <Route path="settings" element={<SystemSettingsPage />} />
               </Route>
 
@@ -139,7 +140,7 @@ export default function App() {
               <Route path="/history" element={<Navigate to="/user/inspections" replace />} />
               <Route path="/audit" element={<Navigate to="/admin/audit" replace />} />
               <Route path="/users" element={<Navigate to="/admin/users" replace />} />
-              <Route path="/api-docs" element={<Navigate to="/admin/api-docs" replace />} />
+              <Route path="/api-docs" element={<Navigate to="/admin/health" replace />} />
               <Route path="/settings" element={<Navigate to="/user/settings" replace />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

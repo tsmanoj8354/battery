@@ -1,8 +1,5 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
-import { AlertCircle, Loader2, RefreshCw, ServerOff } from 'lucide-react';
-import { getApiBaseUrl } from '../services/api';
-import { useStation } from '../context/StationContext';
+import { AlertCircle, Loader2, RefreshCw, WifiOff } from 'lucide-react';
 
 interface ServiceStateNoticeProps {
   title?: string;
@@ -11,70 +8,39 @@ interface ServiceStateNoticeProps {
   onRetry?: () => void;
 }
 
-/**
- * Honest connection status panel using required BACKEND DISCONNECTED phrasing.
- */
 export const ServiceStateNotice: React.FC<ServiceStateNoticeProps> = ({
-  title = 'BACKEND DISCONNECTED',
-  description,
+  title = 'Service Unavailable',
+  description = 'Unable to reach the service. Verify backend availability and click Retry.',
   missingRequirement,
   onRetry,
 }) => {
-  const { backendError, refetchHealth } = useStation();
-  const baseUrl = getApiBaseUrl();
-
   return (
     <div className="bg-[#0D1422] border border-red-500/35 rounded-lg p-5 space-y-3">
       <div className="flex items-start gap-3">
-        <ServerOff className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+        <WifiOff className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
         <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-mono font-semibold text-red-300">{title}</h3>
-            <span className="font-mono text-[11px] text-slate-400">{baseUrl}</span>
-          </div>
-          <p className="text-xs text-slate-300 leading-relaxed">
-            {description ??
-              backendError ??
-              'Unable to reach the FastAPI backend. No simulated or hardcoded data is shown.'}
-          </p>
-          {missingRequirement && (
-            <div className="flex items-start gap-2 pt-1 text-xs text-slate-400">
-              <AlertCircle className="w-3.5 h-3.5 text-cyan-400 shrink-0 mt-0.5" />
-              <span>{missingRequirement}</span>
+          <h3 className="text-sm font-semibold text-red-300">{title}</h3>
+          <p className="text-xs text-slate-300 leading-relaxed">{description}</p>
+          {missingRequirement && <p className="text-xs text-slate-400 leading-relaxed">{missingRequirement}</p>}
+          {onRetry && (
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={onRetry}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded-md transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Retry
+              </button>
             </div>
           )}
-          <div className="flex flex-wrap items-center gap-2.5 pt-2">
-            <button
-              type="button"
-              onClick={() => {
-                refetchHealth();
-                onRetry?.();
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded-md transition-colors"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Retry Connection
-            </button>
-            <Link
-              to="/health"
-              className="px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#121B2D] hover:bg-[#18233A] border border-[#253554] rounded-md transition-colors"
-            >
-              System Health
-            </Link>
-            <Link
-              to="/settings"
-              className="px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-[#0A101D] border border-[#1E2B45] rounded-md transition-colors"
-            >
-              API Settings
-            </Link>
-          </div>
         </div>
       </div>
     </div>
   );
 };
 
-export const LoadingStatePanel: React.FC<{ label?: string }> = ({ label = 'Loading from backend API...' }) => (
+export const LoadingStatePanel: React.FC<{ label?: string }> = ({ label = 'Loading...' }) => (
   <div className="bg-[#0D1422] border border-[#1E2B45] rounded-lg p-8 flex items-center justify-center gap-2.5 text-xs text-slate-300">
     <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
     <span>{label}</span>
@@ -82,13 +48,10 @@ export const LoadingStatePanel: React.FC<{ label?: string }> = ({ label = 'Loadi
 );
 
 export const ErrorStatePanel: React.FC<{ message: string; onRetry?: () => void }> = ({ message, onRetry }) => (
-  <div className="bg-red-950/20 border border-red-500/40 rounded-lg p-5 flex flex-wrap items-start justify-between gap-3">
+  <div className="bg-red-950/20 border border-red-500/40 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
     <div className="flex items-start gap-2.5 text-xs text-red-200">
       <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-      <div>
-        <div className="font-semibold text-red-300 mb-0.5">API Request Failed</div>
-        <p className="leading-relaxed">{message}</p>
-      </div>
+      <p className="leading-relaxed">{message}</p>
     </div>
     {onRetry && (
       <button
@@ -104,12 +67,12 @@ export const ErrorStatePanel: React.FC<{ message: string; onRetry?: () => void }
 );
 
 export const EmptyDataPanel: React.FC<{ title?: string; message: string; action?: React.ReactNode }> = ({
-  title = 'NO RECORDS AVAILABLE',
+  title = 'No Records Found',
   message,
   action,
 }) => (
   <div className="bg-[#0D1422] border border-dashed border-[#24324E] rounded-lg p-8 text-center space-y-2">
-    <h3 className="text-xs font-mono font-semibold text-slate-200 tracking-wide">{title}</h3>
+    <h3 className="text-xs font-semibold text-slate-200">{title}</h3>
     <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">{message}</p>
     {action && <div className="pt-2">{action}</div>}
   </div>

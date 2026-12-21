@@ -27,10 +27,8 @@ export const ForgotPasswordPage: React.FC = () => {
     <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center px-4 py-10">
       <div className="w-full max-w-md bg-[#0D1422] border border-[#1E2B45] rounded-lg p-6 space-y-5">
         <div className="space-y-1">
-          <h1 className="text-lg font-semibold text-slate-100">Reset Your Password</h1>
-          <p className="text-xs text-slate-400">
-            Enter your account email. If SMTP delivery is configured on the backend, a reset link will be sent.
-          </p>
+          <h1 className="text-lg font-semibold text-slate-100">Reset Password</h1>
+          <p className="text-xs text-slate-400">Enter your account email to request a password reset.</p>
         </div>
 
         {result ? (
@@ -51,8 +49,7 @@ export const ForgotPasswordPage: React.FC = () => {
                 <p>{result.message}</p>
                 {!result.smtp_configured && (
                   <p className="text-[11px] opacity-85">
-                    SMTP is not configured on the backend server. Configure SMTP_HOST, SMTP_USER, and SMTP_PASSWORD to
-                    dispatch reset emails automatically.
+                    Email delivery is not configured. Contact your administrator for password reset assistance.
                   </p>
                 )}
               </div>
@@ -61,7 +58,7 @@ export const ForgotPasswordPage: React.FC = () => {
               to="/reset-password"
               className="block w-full text-center py-2 text-xs font-medium text-cyan-300 bg-[#121B2D] border border-[#253554] rounded-md"
             >
-              Already have a reset token? Enter it here
+              Enter Reset Token
             </Link>
           </div>
         ) : (
@@ -91,7 +88,6 @@ export const ForgotPasswordPage: React.FC = () => {
         )}
 
         <div className="text-xs text-slate-400 text-center border-t border-[#1E2B45] pt-4">
-          Remembered your password?{' '}
           <Link to="/login" className="text-cyan-400 hover:text-cyan-300 font-medium">
             Back to Sign In
           </Link>
